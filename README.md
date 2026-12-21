@@ -33,13 +33,15 @@ Add `.claude/reminders/` to your project's `.gitignore` to keep reminders person
 
 ```
 make build   # current platform
-make dist    # all platforms into bin/
+make dist    # all platforms + checksums into dist/
 make test
 ```
 
 ## Releases
 
-Merging to `main` runs `.github/workflows/release.yml`. It picks the next version from [Conventional Commits](https://www.conventionalcommits.org) since the last tag (`feat` → minor, `fix`/`perf` → patch, `!` or `BREAKING CHANGE` → major, anything else → no release), builds all platforms, commits the binaries and the bumped `plugin.json` version, tags, and publishes a GitHub release.
+Merging to `main` runs `.github/workflows/release.yml`. It picks the next version from [Conventional Commits](https://www.conventionalcommits.org) since the last tag (`feat` → minor, `fix`/`perf` → patch, `!` or `BREAKING CHANGE` → major, anything else → no release), builds all platforms, tags, publishes a GitHub release with the binaries and `checksums.txt`, then commits the bumped `plugin.json` version.
+
+Binaries aren't stored in the repo. On first run, `bin/remind` downloads the binary for the installed version from its release, verifies the checksum, and caches it in `.cache/`. A local `make build` output in `bin/` takes precedence, for development.
 
 Check what the next version would be locally with `scripts/next-version.sh`.
 

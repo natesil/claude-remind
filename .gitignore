@@ -1,4 +1,7 @@
-# Local dev builds. Release binaries are force-added by the release workflow.
+# Local dev build (overrides the downloaded binary in bin/remind)
 bin/remind-*
+# Release builds and downloaded binaries
+dist/
+.cache/
 
 .claude/reminders/
