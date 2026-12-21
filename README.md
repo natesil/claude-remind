@@ -43,7 +43,7 @@ Merging to `main` runs `.github/workflows/release.yml`. It picks the next versio
 
 Binaries aren't stored in the repo. On first run, `bin/remind` downloads the binary for the installed version from its release, verifies the checksum, and caches it in `.cache/`. A local `make build` output in `bin/` takes precedence, for development.
 
-The first release is `1.0.0`; after that, versions bump from the last tag.
+Nothing releases until the first breaking change (`feat!:` or a `BREAKING CHANGE:` footer), which releases `1.0.0`. After that, versions bump from the last tag as above.
 
 Check what the next version would be locally with `scripts/next-version.sh`.
 

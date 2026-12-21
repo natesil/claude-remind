@@ -7,7 +7,8 @@
 #   fix: / perf:                       -> patch
 #   anything else                      -> no release
 #
-# With no v* tag yet, the first release is 1.0.0.
+# With no v* tag yet, only a breaking change releases, and it releases 1.0.0.
+# feat/fix commits before then don't release.
 set -euo pipefail
 
 last_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
@@ -34,7 +35,7 @@ while IFS= read -r -d $'\x1e' commit; do
 done < <(git log "$range" --format='%B%x1e')
 
 if [ -z "$last_tag" ]; then
-  (( bump > 0 )) && echo "1.0.0"
+  (( bump == 3 )) && echo "1.0.0"
   exit 0
 fi
 
