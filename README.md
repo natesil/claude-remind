@@ -11,7 +11,7 @@ Reminders fire on your next prompt (or session start) after they come due. This 
 ## Install
 
 ```
-/plugin marketplace add yourname/claude-remind
+/plugin marketplace add natesil/claude-remind
 /plugin install remind@remind
 ```
 

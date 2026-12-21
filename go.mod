@@ -1,3 +1,3 @@
-module github.com/yourname/claude-remind
+module github.com/natesil/claude-remind
 
 go 1.24
