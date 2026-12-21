@@ -1,0 +1,11 @@
+{
+  "name": "remind",
+  "owner": { "name": "YOUR_NAME" },
+  "plugins": [
+    {
+      "name": "remind",
+      "source": "./",
+      "description": "Conversational reminders for Claude Code. Due reminders surface in your next prompt."
+    }
+  ]
+}

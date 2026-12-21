@@ -1,0 +1,2 @@
+# Built binaries are committed on release (make dist); ignore local dev builds if you prefer
+.claude/reminders/

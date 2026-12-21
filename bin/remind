@@ -1,0 +1,22 @@
+#!/usr/bin/env sh
+# Picks the prebuilt binary for this platform. Binaries are built by `make dist`.
+set -e
+DIR="$(cd "$(dirname "$0")" && pwd)"
+
+os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+case "$os" in
+  darwin|linux) ;;
+  mingw*|msys*|cygwin*) os="windows" ;;
+  *) echo "remind: unsupported OS: $os" >&2; exit 0 ;;
+esac
+
+arch="$(uname -m)"
+case "$arch" in
+  x86_64|amd64) arch="amd64" ;;
+  arm64|aarch64) arch="arm64" ;;
+  *) echo "remind: unsupported arch: $arch" >&2; exit 0 ;;
+esac
+
+ext=""
+[ "$os" = "windows" ] && ext=".exe"
+exec "$DIR/remind-$os-$arch$ext" "$@"

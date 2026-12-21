@@ -1,0 +1,8 @@
+{
+  "name": "remind",
+  "version": "0.1.0",
+  "description": "Conversational reminders for Claude Code. Due reminders surface in your next prompt.",
+  "author": { "name": "YOUR_NAME" },
+  "license": "MIT",
+  "keywords": ["reminders", "productivity", "hooks"]
+}
