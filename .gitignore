@@ -1,2 +1,4 @@
-# Built binaries are committed on release (make dist); ignore local dev builds if you prefer
+# Local dev builds. Release binaries are force-added by the release workflow.
+bin/remind-*
+
 .claude/reminders/
