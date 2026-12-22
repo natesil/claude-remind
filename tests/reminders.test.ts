@@ -1,4 +1,5 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
+import type { On } from 'claude-code'
 
 import { parse, serialize } from '../hooks/reminders'
 import type { Reminder } from '../types'
@@ -9,11 +10,153 @@ const sample: Reminder = {
   created: '2026-12-21T14:10:00-05:00',
   status: 'pending',
   scope: 'project',
-  body: 'Check the ticket.',
-  path: '/tmp/r1.md',
+  body: 'Check the ticket.\n\nIt has two lines.',
 }
 
-// Fails until parse/serialize are implemented.
 test('frontmatter round-trips', async () => {
-  expect(parse(serialize(sample), sample.path, sample.scope)).toEqual(sample)
+  expect(parse(serialize(sample), 'project')).toEqual(sample)
 })
+
+test('bad files are rejected', async () => {
+  expect(() => parse('no frontmatter', 'project')).toThrow()
+  expect(() => parse('---\nid: x\n---\nbody', 'project')).toThrow()
+  expect(() => parse('---\nid: x\ndue: whenever\n---\n', 'project')).toThrow()
+})
+
+/** An in-memory filesystem and the engine calls a session would answer. */
+function world(on: On) {
+  const files = new Map<string, string>()
+  const missing = (path: string) => Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' })
+
+  on('fs.read', (_, e) => {
+    const text = files.get(e.path)
+    if (text === undefined) throw missing(e.path)
+    return { value: text }
+  })
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
+  })
+  on('fs.rename', (_, e) => {
+    const text = files.get(e.from)
+    if (text === undefined) throw missing(e.from)
+    files.delete(e.from)
+    files.set(e.to, text)
+    return { value: undefined }
+  })
+  on('fs.list', (_, e) => {
+    const prefix = `${e.path}/`
+    const names = new Map<string, 'file' | 'dir'>()
+    for (const path of files.keys()) {
+      if (!path.startsWith(prefix)) continue
+      const [name = '', ...rest] = path.slice(prefix.length).split('/')
+      names.set(name, rest.length ? 'dir' : 'file')
+    }
+    if (!names.size) throw missing(e.path)
+    return { value: [...names].map(([name, kind]) => ({ name, kind, size: 0, mtimeMs: 0, isLink: false })) }
+  })
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__remind__${e.name}` } }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.notify', () => ({ value: { isSent: false, reason: 'no-channel' } as const }))
+
+  return files
+}
+
+const START = Date.parse('2026-12-21T12:00:00Z')
+const PRESENTATION = { isFullscreen: false, columns: 100 }
+const COMPOSER = { kind: 'composer' } as const
+
+test('add, fire, tell Claude, done', async ($, on) => {
+  const base = '/test'
+  const files = world(on)
+  const clock = mock.clock(on, { now: START })
+  mock.env(on, { HOME: `${base}/home`, TZ: 'America/New_York' })
+  on('session.cwd', () => ({ value: `${base}/project` }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
+  await $.session.start({ cwd: `${base}/project`, surface: 'terminal', isInteractive: true })
+
+  const remind = (args: string) => $.command.run({ command: 'remind', args, origin: COMPOSER, presentation: PRESENTATION })
+  const tool = async (input: Record<string, unknown>) => JSON.stringify(await $.tool.call(input as never))
+
+  // Claude creates a project reminder
+  const added = await tool({ tool: 'mcp__remind__add', message: 'Check CI', in: '2h' })
+  const id = added.match(/Reminder (\S+) set/)?.[1] ?? ''
+  expect(id).not.toBe('')
+  expect(files.get(`${base}/project/.claude/reminders/${id}.md`)).toContain('Check CI')
+
+  // A global one via the slash command
+  const cmd = await remind('add --in 3d --global "Renew domain"')
+  expect(cmd.text).toContain('Renew domain')
+  expect([...files.keys()].some(p => p.startsWith(`${base}/home/.claude/reminders/`))).toBe(true)
+
+  let listed = await remind('list')
+  expect(listed.text).toContain('Check CI')
+  expect(listed.text).toContain('(global)')
+  expect(listed.text).not.toContain('[due]')
+
+  // An hour in: nothing has fired
+  await clock.advance(60 * 60_000)
+  expect((await remind('list')).text).not.toContain('[due]')
+
+  // Past due: the timer fires it
+  await clock.advance(61 * 60_000)
+  listed = await remind('list')
+  expect(listed.text).toContain('[due]')
+  expect(files.has(`${base}/project/.claude/reminders/fired/${id}.md`)).toBe(true)
+
+  // The next prompt tells Claude, once
+  const first = JSON.stringify(await $.prompt.submit({ text: 'hello', origin: COMPOSER, wait: true } as never))
+  expect(first).toContain('Check CI')
+  const second = JSON.stringify(await $.prompt.submit({ text: 'again', origin: COMPOSER, wait: true } as never))
+  expect(second).not.toContain('Check CI')
+
+  // Done closes it
+  expect(await tool({ tool: 'mcp__remind__done', id })).toContain('Done: Check CI')
+  listed = await remind('list')
+  expect(listed.text).not.toContain('Check CI')
+  expect(listed.text).toContain('Renew domain')
+  expect(files.get(`${base}/project/.claude/reminders/done/${id}.md`)).toContain('status: done')
+
+  // Snooze moves it out by the given time
+  const globalId = listed.text?.split(/\s+/)[0] ?? ''
+  expect((await remind(`snooze ${globalId} --in 1w`)).text).toContain('Snoozed until')
+})
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`the row above the prompt shows due reminders and Done clears them (${surface})`, async ($, on) => {
+    const base = '/ui'
+    const files = world(on)
+    const clock = mock.clock(on, { now: START })
+    mock.env(on, { HOME: `${base}/home`, TZ: 'UTC' })
+    on('session.cwd', () => ({ value: `${base}/project` }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    await $.session.start({ cwd: `${base}/project`, surface, isInteractive: true })
+
+    const added = JSON.stringify(await $.tool.call({ tool: 'mcp__remind__add', message: 'Stretch', in: '30m' } as never))
+    const id = added.match(/Reminder (\S+) set/)?.[1] ?? ''
+    const props = {
+      hasSurvey: false,
+      isCollapsed: false,
+      isWorking: false,
+      maxRows: 5,
+      bodyColumns: 100,
+      scroll: { offset: 0, bodyRows: 20 },
+      view: {},
+    }
+    const mount = () => $.ui.mount({ plugin: 'remind', surface, component: 'AbovePrompt', props })
+
+    let ui = await mount()
+    expect(await ui.find({ key: `done-${id}` })).toBeUndefined()
+    await ui.unmount()
+
+    await clock.advance(31 * 60_000)
+    ui = await mount()
+    expect(await ui.find({ key: `done-${id}` })).toBeDefined()
+    await ui.press({ key: `done-${id}` })
+    expect(files.has(`${base}/project/.claude/reminders/done/${id}.md`)).toBe(true)
+    expect(await ui.find({ key: `done-${id}` })).toBeUndefined()
+    await ui.unmount()
+  })
+}

@@ -1,42 +1,355 @@
+import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-// import { atom, read, update } from 'claude-code'
-// import * as reminders from './reminders'
+import type { Reminder, Scope } from '../types'
+import * as store from './reminders'
+import { formatWhen, parseAt, parseDuration, pickZone, toLocalIso } from './time'
 
-// const due = atom({ plugin: 'remind', key: 'due' } as const, [])
+const CHECK_EVERY_MS = 30_000
+const SNOOZE_DEFAULT = '1h'
+
+/** Reminders that came due this session, shown above the prompt. */
+const due = atom({ plugin: 'remind', key: 'due' } as const, [] as Reminder[])
+
+/** Ids Claude has already been told about this session. */
+const told = new Set<string>()
+
+/**
+ * What the reminder logic needs from the engine. Built once in session.start
+ * from closures over that hook's `$` (the engine requires `$` to be spelled
+ * `$.noun.method(...)` at each call site, so it can't be passed around).
+ */
+type Ctx = store.Io & {
+  /** The user's IANA time zone; the sandbox itself runs in UTC */
+  zone: string
+  now: () => Promise<number>
+  alert: (r: Reminder) => void
+  getDue: () => Promise<Reminder[]>
+  setDue: (fn: (list: Reminder[]) => Reminder[]) => Promise<void>
+}
+
+let ctx: Ctx | null = null
+
+function need(): Ctx {
+  if (!ctx) throw new Error('reminders are still starting up')
+  return ctx
+}
+
+type AddArgs = { message?: unknown; at?: unknown; in?: unknown; scope?: unknown }
+
+const addDescription = (zone: string) => `Create a reminder for the user. It surfaces in Claude Code when it comes due.
+
+Give exactly one of:
+- "in": a duration from now, e.g. "30m", "2h", "1h30m", "3d", "1w"
+- "at": an exact time. Prefer "YYYY-MM-DD HH:MM" in the user's local time (${zone}); RFC3339 with offset also works.
+
+Resolve natural language yourself from today's date: "end of the week" = Friday 9:00, "tomorrow" = tomorrow 9:00, "tonight" = today 18:00, "next week" = next Monday 9:00. Use "in" for "in N minutes/hours".
+
+scope: "project" (default) for things about this codebase, "global" for anything else.
+
+After creating it, tell the user the resolved time from the result in one short line.`
+
+async function add(c: Ctx, args: AddArgs): Promise<Reminder> {
+  const message = typeof args.message === 'string' ? args.message.trim() : ''
+  if (!message) throw new Error('message is required')
+
+  const now = await c.now()
+  let dueMs: number | null = null
+  if (typeof args.in === 'string' && args.in.trim()) {
+    const ms = parseDuration(args.in)
+    if (ms === null) throw new Error(`can't read duration "${args.in}" (try 30m, 2h, 3d)`)
+    dueMs = now + ms
+  } else if (typeof args.at === 'string' && args.at.trim()) {
+    dueMs = parseAt(args.at, now, c.zone)
+    if (dueMs === null) throw new Error(`can't read time "${args.at}" (try "2026-12-25 09:00")`)
+  } else {
+    throw new Error('give "in" or "at"')
+  }
+
+  const scope: Scope = args.scope === 'global' ? 'global' : 'project'
+  const reminder: Reminder = {
+    id: store.newId(now),
+    due: toLocalIso(dueMs, c.zone),
+    created: toLocalIso(now, c.zone),
+    status: 'pending',
+    scope,
+    body: message,
+  }
+  await store.save(c, reminder)
+  // Something might already be due (e.g. "in 0m" or a time in the past)
+  void check(c)
+  return reminder
+}
+
+/** Fire every pending reminder that has come due. */
+async function check(c: Ctx): Promise<void> {
+  const now = await c.now()
+  const pending = await store.load(c, 'pending')
+  for (const r of pending) {
+    if (Date.parse(r.due) > now) break // sorted soonest first
+    const fired = await store.claim(c, r)
+    if (!fired) continue // another session got it
+    c.alert(fired)
+    await c.setDue(list => [...list.filter(x => x.id !== fired.id), fired])
+  }
+}
+
+async function done(c: Ctx, id: string): Promise<Reminder> {
+  const r = await store.find(c, id)
+  if (!r) throw new Error(`no open reminder with id ${id}`)
+  const completed = await store.complete(c, r)
+  await c.setDue(list => list.filter(x => x.id !== r.id))
+  return completed
+}
+
+async function snooze(c: Ctx, id: string, when: { in?: string; at?: string }): Promise<Reminder> {
+  const r = await store.find(c, id)
+  if (!r) throw new Error(`no open reminder with id ${id}`)
+  const now = await c.now()
+  let dueMs: number | null
+  if (when.at) {
+    dueMs = parseAt(when.at, now, c.zone)
+  } else {
+    const ms = parseDuration(when.in ?? SNOOZE_DEFAULT)
+    dueMs = ms === null ? null : now + ms
+  }
+  if (dueMs === null) throw new Error(`can't read snooze time`)
+  const next = await store.reschedule(c, r, toLocalIso(dueMs, c.zone))
+  await c.setDue(list => list.filter(x => x.id !== r.id))
+  return next
+}
+
+function describe(r: Reminder, zone: string): string {
+  const scope = r.scope === 'global' ? ' (global)' : ''
+  const state = r.status === 'fired' ? ' [due]' : ''
+  return `${r.id}  ${formatWhen(r.due, zone)}${scope}${state}  ${r.body}`
+}
+
+async function list(c: Ctx): Promise<string> {
+  const open = [...(await store.load(c, 'fired')), ...(await store.load(c, 'pending'))]
+  return open.length ? open.map(r => describe(r, c.zone)).join('\n') : 'No reminders.'
+}
+
+/** Split a command line into words, keeping "quoted strings" together. */
+function words(line: string): string[] {
+  return [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(m => m[1] ?? m[2] ?? m[3] ?? '')
+}
+
+function flags(args: string[]): { opts: Record<string, string | true>; rest: string[] } {
+  const opts: Record<string, string | true> = {}
+  const rest: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (arg === '--global' || arg === '--project') {
+      opts.scope = arg.slice(2)
+    } else if (arg === '--in' || arg === '--at') {
+      opts[arg.slice(2)] = args[++i] ?? ''
+    } else {
+      rest.push(arg)
+    }
+  }
+  return { opts, rest }
+}
+
+const USAGE = `Usage:
+  /remind add --in 2h check CI
+  /remind add --at "2026-12-25 09:00" [--global] renew domain
+  /remind list
+  /remind done <id>
+  /remind snooze <id> [--in 1h | --at TIME]`
+
+async function runCommand(c: Ctx, line: string): Promise<string> {
+  const [sub = 'list', ...args] = words(line)
+  const { opts, rest } = flags(args)
+  const str = (v: string | true | undefined) => (typeof v === 'string' ? v : undefined)
+
+  switch (sub) {
+    case 'add': {
+      const r = await add(c, { message: rest.join(' '), in: str(opts.in), at: str(opts.at), scope: str(opts.scope) })
+      return `Reminder set for ${formatWhen(r.due, c.zone)}: ${r.body}`
+    }
+    case 'list':
+    case 'ls':
+      return list(c)
+    case 'done': {
+      const r = await done(c, rest[0] ?? '')
+      return `Done: ${r.body}`
+    }
+    case 'snooze': {
+      const r = await snooze(c, rest[0] ?? '', { in: str(opts.in), at: str(opts.at) })
+      return `Snoozed until ${formatWhen(r.due, c.zone)}: ${r.body}`
+    }
+    default:
+      return USAGE
+  }
+}
+
+function text(t: string) {
+  return { result: t, content: [{ type: 'text' as const, text: t }] }
+}
+
+async function guard(fn: () => Promise<string>) {
+  try {
+    return text(await fn())
+  } catch (err) {
+    return text(`Error: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    // TODO: register the tool Claude calls to create reminders, e.g.
-    //   await $.tool.register({
-    //     name: 'add',
-    //     description: 'Create a reminder. Resolve natural times to an exact local date and time first.',
-    //     inputSchema: { type: 'object', properties: { at: {...}, in: {...}, message: {...}, scope: {...} }, required: ['message'] },
-    //     isDeferred: false,
-    //   })
-    //
-    // TODO: register /remind
-    //   await $.command.register({ name: 'remind', description: 'Manage reminders' })
-    //
-    // TODO: load pending reminders and arm a timer for the next one due
-    //   ($.clock.after, or a $.clock.every poll so reminders other sessions add are picked up)
+    const zone = pickZone({
+      tz: await $.env.get('TZ'),
+      localtime: await $.fs
+        .stat('/etc/localtime', { resolve: true })
+        .then(stat => stat.realPath)
+        .catch(() => undefined),
+      timezoneFile: await $.fs.read('/etc/timezone').catch(() => undefined),
+    })
+
+    await $.tool.register({
+      name: 'add',
+      description: addDescription(zone),
+      isDeferred: false,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          message: { type: 'string', description: 'What to remind the user about' },
+          in: { type: 'string', description: 'Duration from now, e.g. "2h"' },
+          at: { type: 'string', description: 'Exact time, e.g. "2026-12-25 09:00"' },
+          scope: { type: 'string', enum: ['project', 'global'] },
+        },
+        required: ['message'],
+      },
+    })
+    await $.tool.register({
+      name: 'list',
+      description: 'List the user\'s open reminders (pending and due), with ids.',
+      isReadOnly: true,
+      inputSchema: { type: 'object', properties: {} },
+    })
+    await $.tool.register({
+      name: 'done',
+      description: 'Mark a reminder as done by id. Use when the user says they handled a reminder.',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+    })
+    await $.tool.register({
+      name: 'snooze',
+      description: 'Push a reminder later by id. Give "in" (e.g. "1h") or "at" (e.g. "2026-12-25 09:00"); defaults to 1h.',
+      inputSchema: {
+        type: 'object',
+        properties: { id: { type: 'string' }, in: { type: 'string' }, at: { type: 'string' } },
+        required: ['id'],
+      },
+    })
+    await $.command.register({
+      name: 'remind',
+      description: 'Manage reminders: add, list, done, snooze',
+      argumentHint: 'add --in 2h message | list | done <id> | snooze <id> --in 1h',
+    })
+
+    const c: Ctx = {
+      zone,
+      read: path => $.fs.read(path),
+      write: (path, text) => $.fs.write(path, text),
+      list: path => $.fs.list(path),
+      rename: (from, to) => $.fs.rename(from, to),
+      cwd: () => $.session.cwd(),
+      home: async () => (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE')),
+      now: () => $.clock.now(),
+      alert: r => {
+        $.ui.toast(`⏰ ${r.body}`, { timeoutMs: 10_000 })
+        void $.ui.notify(r.body, { title: 'Reminder' }).catch(() => {})
+      },
+      getDue: () => read($, due),
+      setDue: async fn => {
+        await update($, due, fn)
+      },
+    }
+    ctx = c
+
+    await check(c).catch(() => {})
+    $.clock.every(CHECK_EVERY_MS, () => void check(c).catch(() => {}))
 
     return next(e)
   })
 
-  // TODO: serve the tool
-  //   on('tool.run', { tool: 'mcp__remind__add' }, async ($, e) => { ... })
+  on('tool.run', { tool: 'mcp__remind__add' }, (_, e) =>
+    guard(async () => {
+      const c = need()
+      const r = await add(c, e as AddArgs)
+      return `Reminder ${r.id} set for ${formatWhen(r.due, c.zone)} (${r.due}), ${r.scope} scope: ${r.body}`
+    }),
+  )
 
-  // TODO: answer /remind add|list|done|snooze
-  //   on('command.run', { command: 'remind' }, async ($, e) => ({ text: '...' }))
+  on('tool.run', { tool: 'mcp__remind__list' }, () => guard(() => list(need())))
 
-  // TODO: when a reminder comes due: claim it, $.ui.toast it, add it to `due`
+  on('tool.run', { tool: 'mcp__remind__done' }, (_, e) =>
+    guard(async () => `Done: ${(await done(need(), String((e as { id?: unknown }).id ?? ''))).body}`),
+  )
 
-  // TODO: tell Claude about due reminders, e.g. a prompt.compose section
-  //   on('prompt.compose', async ($, e, next) => { ... })
+  on('tool.run', { tool: 'mcp__remind__snooze' }, (_, e) =>
+    guard(async () => {
+      const args = e as { id?: unknown; in?: unknown; at?: unknown }
+      const c = need()
+      const r = await snooze(c, String(args.id ?? ''), {
+        in: typeof args.in === 'string' ? args.in : undefined,
+        at: typeof args.at === 'string' ? args.at : undefined,
+      })
+      return `Snoozed until ${formatWhen(r.due, c.zone)}: ${r.body}`
+    }),
+  )
 
-  // TODO: show due reminders above the prompt with Done / Snooze buttons
+  on('command.run', { command: 'remind' }, async (_, e) => {
+    try {
+      return { text: await runCommand(need(), e.args) }
+    } catch (err) {
+      return { text: `Error: ${err instanceof Error ? err.message : String(err)}` }
+    }
+  })
+
+  // Catch anything that came due between timer ticks, and tell Claude.
+  // Context has to be attached on the way down, before next().
+  on('prompt.submit', async ($, e, next) => {
+    if (e.command) return next(e)
+    if (ctx) await check(ctx).catch(() => {})
+
+    const untold = (await read($, due)).filter(r => !told.has(r.id))
+    if (!untold.length) return next(e)
+    untold.forEach(r => told.add(r.id))
+
+    const zone = ctx?.zone ?? 'UTC'
+    const lines = untold.map(r => `- [${r.id}] ${r.body} (due ${formatWhen(r.due, zone)})`).join('\n')
+    const note =
+      `<reminders>\nThese reminders the user set have come due:\n${lines}\n` +
+      `Mention them in one short "BTW" line in your reply, then carry on with the request. ` +
+      `If the user says one is handled, call the remind done tool; to push it later, the snooze tool.\n</reminders>`
+
+    return next({ ...e, context: [...(e.context ?? []), note] })
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    return next(e)
+    const items = await read($, due)
+    if (e.props.hasSurvey || !items.length) return next(e)
+
+    const { Box, Button, Text } = $.ui.resolve(e)
+
+    return (
+      <Box flexDirection="column">
+        {items.map(r => (
+          <Box key={r.id} gap="sm">
+            <Text>⏰ {r.body}</Text>
+            <Text dimColor>{formatWhen(r.due, ctx?.zone ?? 'UTC')}</Text>
+            <Button key={`done-${r.id}`} label="Done" onPress={() => void done(need(), r.id).catch(() => {})} />
+            <Button key={`snooze-${r.id}`} label="Snooze 1h" onPress={() => void snooze(need(), r.id, {}).catch(() => {})} />
+            <Button
+              key={`hide-${r.id}`}
+              label="Hide"
+              onPress={() => update($, due, list => list.filter(x => x.id !== r.id))}
+            />
+          </Box>
+        ))}
+      </Box>
+    )
   })
 }

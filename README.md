@@ -4,9 +4,27 @@ Conversational reminders for Claude Code, built as a mod.
 
 > "Remind me to check on this ticket at the end of the week."
 
-Claude creates a reminder for Friday 9am. When it comes due, you get a toast and a row above the prompt, and Claude is told about it too.
+Claude creates a reminder for Friday 9am. When it comes due in an open session, you get:
 
-Reminders are Markdown files in `.claude/reminders/` (project) or `~/.claude/reminders/` (global), so you can read, edit or delete them by hand.
+- a toast and a desktop notification (where your terminal supports one)
+- a row above the prompt with **Done**, **Snooze 1h** and **Hide**
+- a one-line "BTW" from Claude in its next reply
+
+Tell Claude "that's done" or "push it to tomorrow" and it marks or snoozes it.
+
+Reminders are Markdown files in `.claude/reminders/` (project) or `~/.claude/reminders/` (global), so you can read, edit or delete them by hand. A reminder that comes due while no session is open fires when the next one starts. If several sessions are open, exactly one fires it.
+
+```markdown
+---
+id: mjf3k2-a9x1
+due: 2026-12-25T09:00:00-05:00
+created: 2026-12-21T14:10:00-05:00
+status: pending
+---
+Check on the billing ticket.
+```
+
+Pending reminders sit in `reminders/`, shown ones in `reminders/fired/`, finished ones in `reminders/done/`.
 
 ## Install
 
@@ -27,12 +45,19 @@ claude plugin install remind --marketplace natesil/claude-remind
 Ask Claude conversationally, or use the command:
 
 ```
-/remind add --at "2026-12-25 09:00" check CI
 /remind add --in 2h check CI
+/remind add --at "2026-12-25 09:00" check CI
+/remind add --at 5pm --global call the bank
 /remind list
 /remind done <id>
 /remind snooze <id> --in 1h
 ```
+
+`--in` takes `30m`, `2h`, `1h30m`, `3d`, `1w`. `--at` takes `YYYY-MM-DD HH:MM`, `YYYY-MM-DD` (9am), a clock time like `9am` or `17:30` (today, or tomorrow if past), or RFC3339 with an offset. Reminders are project-scoped unless you pass `--global`. Ids can be shortened to any unique prefix.
+
+### Time zone
+
+Times are read in your local time zone, taken from `TZ` if set, otherwise from `/etc/localtime` (macOS, Linux). On Windows, set `TZ` to an IANA name such as `America/New_York` in the `env` block of `~/.claude/settings.json`; otherwise times are UTC.
 
 Add `.claude/reminders/` to your project's `.gitignore` to keep reminders personal.
 
@@ -45,6 +70,10 @@ claude plugin test .       # run tests/*.test.ts
 ```
 
 Claude Code writes the API types to `.claude-plugin/types/` the first time it loads the mod, after which `tsc -p .` type-checks it.
+
+Layout: `hooks/register.tsx` wires up the tools, `/remind`, the timer, the prompt context and the UI; `hooks/reminders.ts` reads and writes the files; `hooks/time.ts` parses and formats times. Tests in `tests/` run against an in-memory filesystem and a mocked clock.
+
+Requires a Claude Code version with mods (hooks modules) enabled.
 
 ## Releases
 

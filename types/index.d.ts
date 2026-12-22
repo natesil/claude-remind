@@ -9,14 +9,12 @@ export type Reminder = {
   status: Status
   scope: Scope
   body: string
-  /** Absolute path of the .md file */
-  path: string
 }
 
 declare module 'claude-code' {
   interface PluginState {
     remind: {
-      /** Reminders that have come due this session, shown above the prompt */
+      /** Reminders that came due this session and are still shown above the prompt */
       due: Reminder[]
     }
   }

@@ -1,60 +1,147 @@
-// Reminder files: reading, writing, and claiming them.
+// Reminder files: reading, writing, and moving them between states.
 //
-// Layout per scope:
+// Layout per scope (the folder is the source of truth for status):
 //   <root>/reminders/<id>.md        pending
-//   <root>/reminders/fired/<id>.md  fired, awaiting done/snooze
+//   <root>/reminders/fired/<id>.md  fired: shown, awaiting done or snooze
 //   <root>/reminders/done/<id>.md   completed
 //
-// Global root:  ~/.claude          ($.env.get('HOME') ?? $.env.get('USERPROFILE'))
-// Project root: <cwd>/.claude      ($.session.cwd())
+// Global root:  ~/.claude
+// Project root: <cwd>/.claude
 //
 // File format:
 //   ---
-//   id: 01JFX...
+//   id: mjf3k2-a9x1
 //   due: 2026-12-25T09:00:00-05:00
 //   created: 2026-12-21T14:10:00-05:00
 //   status: pending
 //   ---
 //   Message body.
 
-import type { EngineInterface } from 'claude-code'
+import type { Reminder, Scope, Status } from '../types'
 
-import type { Reminder, Scope } from '../types'
-
-/** The .claude directory for a scope. */
-export async function root($: EngineInterface, scope: Scope): Promise<string> {
-  // TODO
-  throw new Error('not implemented')
+/** The file and environment access the store needs; the mod builds it from `$`. */
+export type Io = {
+  read: (path: string) => Promise<string>
+  write: (path: string, text: string) => Promise<void>
+  list: (path: string) => Promise<readonly { name: string; kind: string }[]>
+  rename: (from: string, to: string) => Promise<void>
+  cwd: () => Promise<string>
+  /** The user's home directory */
+  home: () => Promise<string | undefined>
 }
 
-/** Parse a reminder file's text. */
-export function parse(text: string, path: string, scope: Scope): Reminder {
-  // TODO
-  throw new Error('not implemented')
+const SCOPES: readonly Scope[] = ['project', 'global']
+
+export async function root(io: Io, scope: Scope): Promise<string> {
+  if (scope === 'project') return `${await io.cwd()}/.claude`
+  const home = await io.home()
+  if (!home) throw new Error('cannot find home directory for global reminders')
+  return `${home}/.claude`
 }
 
-/** Serialize a reminder to file text. */
+async function dir(io: Io, scope: Scope, status: Status): Promise<string> {
+  const base = `${await root(io, scope)}/reminders`
+  return status === 'pending' ? base : `${base}/${status}`
+}
+
+async function pathOf(io: Io, r: Pick<Reminder, 'id' | 'scope' | 'status'>): Promise<string> {
+  return `${await dir(io, r.scope, r.status)}/${r.id}.md`
+}
+
+export function newId(now: number): string {
+  const rand = Math.random().toString(36).slice(2, 6).padEnd(4, '0')
+  return `${now.toString(36)}-${rand}`
+}
+
+export function parse(text: string, scope: Scope): Reminder {
+  const match = text.replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/)
+  if (!match) throw new Error('missing frontmatter')
+
+  const fields: Record<string, string> = {}
+  for (const line of (match[1] ?? '').split('\n')) {
+    const i = line.indexOf(':')
+    if (i > 0) fields[line.slice(0, i).trim()] = line.slice(i + 1).trim()
+  }
+
+  const { id, due, created = '', status = 'pending' } = fields
+  if (!id || !due || Number.isNaN(Date.parse(due))) throw new Error('missing or invalid id/due')
+  if (status !== 'pending' && status !== 'fired' && status !== 'done') throw new Error(`bad status: ${status}`)
+
+  return { id, due, created, status, scope, body: (match[2] ?? '').trim() }
+}
+
 export function serialize(r: Reminder): string {
-  // TODO
-  throw new Error('not implemented')
+  return `---\nid: ${r.id}\ndue: ${r.due}\ncreated: ${r.created}\nstatus: ${r.status}\n---\n${r.body}\n`
 }
 
-/** Write a new reminder. */
-export async function save($: EngineInterface, r: Reminder): Promise<void> {
-  // TODO
+export async function save(io: Io, r: Reminder): Promise<void> {
+  await io.write(await pathOf(io, r), serialize(r))
 }
 
-/** Every pending reminder in both scopes. */
-export async function loadPending($: EngineInterface): Promise<Reminder[]> {
-  // TODO
-  return []
+/** Every reminder with the given status, in both scopes, soonest first. */
+export async function load(io: Io, status: Status): Promise<Reminder[]> {
+  const out: Reminder[] = []
+  for (const scope of SCOPES) {
+    const folder = await dir(io, scope, status)
+    let entries: readonly { name: string; kind: string }[] = []
+    try {
+      entries = await io.list(folder)
+    } catch {
+      continue // folder doesn't exist yet
+    }
+    for (const entry of entries) {
+      if (entry.kind !== 'file' || !entry.name.endsWith('.md')) continue
+      try {
+        const r = parse(await io.read(`${folder}/${entry.name}`), scope)
+        out.push({ ...r, status })
+      } catch {
+        // Skip files we can't read or parse rather than breaking every check
+      }
+    }
+  }
+  return out.sort((a, b) => Date.parse(a.due) - Date.parse(b.due))
+}
+
+/** Find a reminder by id (or unique id prefix) that is pending or fired. */
+export async function find(io: Io, id: string): Promise<Reminder | undefined> {
+  const all = [...(await load(io, 'fired')), ...(await load(io, 'pending'))]
+  const exact = all.find(r => r.id === id)
+  if (exact) return exact
+  const matches = all.filter(r => r.id.startsWith(id))
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+/** Move a reminder to another status, rewriting its file. */
+async function move(io: Io, r: Reminder, status: Status, changes: Partial<Reminder> = {}): Promise<Reminder> {
+  const from = await pathOf(io, r)
+  const next: Reminder = { ...r, ...changes, status }
+  const to = await pathOf(io, next)
+  await io.rename(from, to)
+  await io.write(to, serialize(next))
+  return next
 }
 
 /**
- * Move a pending reminder to fired/ so only one session fires it.
- * Returns false if another session got there first.
+ * Move a pending reminder to fired/. The rename is one step, so when several
+ * sessions race only one succeeds; the rest get false.
  */
-export async function claim($: EngineInterface, r: Reminder): Promise<boolean> {
-  // TODO: $.fs.rename
-  return false
+export async function claim(io: Io, r: Reminder): Promise<Reminder | null> {
+  try {
+    return await move(io, r, 'fired')
+  } catch {
+    return null
+  }
+}
+
+export async function complete(io: Io, r: Reminder): Promise<Reminder> {
+  return move(io, r, 'done')
+}
+
+export async function reschedule(io: Io, r: Reminder, due: string): Promise<Reminder> {
+  if (r.status === 'pending') {
+    const next = { ...r, due }
+    await save(io, next)
+    return next
+  }
+  return move(io, r, 'pending', { due })
 }
