@@ -1,27 +1,34 @@
 # remind
 
-Conversational reminders for Claude Code.
+Conversational reminders for Claude Code, built as a mod.
 
-> "Remind me in 2 hours to check the staging deploy."
+> "Remind me to check on this ticket at the end of the week."
 
-Reminders are Markdown files in `.claude/reminders/` (project) or `~/.claude/reminders/` (global). A `UserPromptSubmit` hook checks for due reminders and surfaces them as a short BTW.
+Claude creates a reminder for Friday 9am. When it comes due, you get a toast and a row above the prompt, and Claude is told about it too.
 
-Reminders fire on your next prompt (or session start) after they come due. This is not a real-time alarm.
+Reminders are Markdown files in `.claude/reminders/` (project) or `~/.claude/reminders/` (global), so you can read, edit or delete them by hand.
 
 ## Install
 
+At the prompt of a Claude Code terminal session:
+
 ```
-/plugin marketplace add natesil/claude-remind
-/plugin install remind@remind
+/plugin install remind --marketplace natesil/claude-remind
+```
+
+From a shell:
+
+```
+claude plugin install remind --marketplace natesil/claude-remind
 ```
 
 ## Usage
 
-Ask Claude conversationally, or call it directly:
+Ask Claude conversationally, or use the command:
 
 ```
-/remind add --in 2h "check CI"
-/remind add --at "tomorrow 9am" --global "renew domain"
+/remind add --at "2026-12-25 09:00" check CI
+/remind add --in 2h check CI
 /remind list
 /remind done <id>
 /remind snooze <id> --in 1h
@@ -32,20 +39,18 @@ Add `.claude/reminders/` to your project's `.gitignore` to keep reminders person
 ## Development
 
 ```
-make build   # current platform
-make dist    # all platforms + checksums into dist/
-make test
+claude --plugin-dir .      # run Claude Code with this checkout loaded; edits hot-reload
+claude plugin validate .   # check the manifest and hooks module
+claude plugin test .       # run tests/*.test.ts
 ```
+
+Claude Code writes the API types to `.claude-plugin/types/` the first time it loads the mod, after which `tsc -p .` type-checks it.
 
 ## Releases
 
-Merging to `main` runs `.github/workflows/release.yml`. It picks the next version from [Conventional Commits](https://www.conventionalcommits.org) since the last tag (`feat` → minor, `fix`/`perf` → patch, `!` or `BREAKING CHANGE` → major, anything else → no release), builds all platforms, tags, publishes a GitHub release with the binaries and `checksums.txt`, then commits the bumped `plugin.json` version.
+Pushes to `main` run `.github/workflows/release.yml`: it validates and tests the mod, then picks the next version from [Conventional Commits](https://www.conventionalcommits.org) since the last tag (`feat` → minor, `fix`/`perf` → patch, `!` or `BREAKING CHANGE` → major, anything else → no release), bumps `plugin.json`, tags, and publishes a GitHub release.
 
-Binaries aren't stored in the repo. On first run, `bin/remind` downloads the binary for the installed version from its release, verifies the checksum, and caches it in `.cache/`. A local `make build` output in `bin/` takes precedence, for development.
-
-Nothing releases until the first breaking change (`feat!:` or a `BREAKING CHANGE:` footer), which releases `1.0.0`. After that, versions bump from the last tag as above.
-
-Check what the next version would be locally with `scripts/next-version.sh`.
+Nothing releases until the first breaking change (`feat!:` or a `BREAKING CHANGE:` footer), which releases `1.0.0`. Check what the next version would be with `scripts/next-version.sh`.
 
 ## License
 

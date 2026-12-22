@@ -1,7 +1,5 @@
-# Local dev build (overrides the downloaded binary in bin/remind)
-bin/remind-*
-# Release builds and downloaded binaries
-dist/
-.cache/
+# Written by Claude Code when it loads the mod
+.claude-plugin/types/
 
 .claude/reminders/
+node_modules/

@@ -3,12 +3,13 @@ name: Release
 on:
   push:
     branches: [main]
+  pull_request:
 
 permissions:
   contents: write
 
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -22,31 +23,31 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-node@v7
         with:
-          go-version-file: go.mod
+          node-version: 22
 
-      - name: Vet and test
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Validate and test the mod
         run: |
-          go vet ./...
-          go test ./...
+          claude plugin validate .
+          claude plugin test .
 
       - name: Determine next version
         id: version
+        if: github.event_name == 'push'
         run: |
           next="$(scripts/next-version.sh)"
           echo "next=$next" >> "$GITHUB_OUTPUT"
           if [ -z "$next" ]; then
-            echo "No feat/fix/breaking commits since last release; skipping."
+            echo "No release-worthy commits since last release; skipping."
           else
             echo "Releasing v$next"
           fi
 
-      - name: Build binaries
-        if: steps.version.outputs.next != ''
-        run: make dist
-
-      - name: Bump plugin version and tag
+      - name: Bump plugin version, tag, push
         if: steps.version.outputs.next != ''
         env:
           VERSION: ${{ steps.version.outputs.next }}
@@ -57,19 +58,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add .claude-plugin/plugin.json
-          git commit -m "chore(release): v$VERSION"
+          # 1.0.0 is already the version in plugin.json; allow an empty commit
+          git commit --allow-empty -m "chore(release): v$VERSION"
           git tag "v$VERSION"
-          git push origin "v$VERSION"
+          git push origin HEAD:main "v$VERSION"
 
-      # Publish the release before main moves, so anyone installing the new
-      # plugin.json version can always download its binary.
       - name: Create GitHub release
         if: steps.version.outputs.next != ''
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.next }}
-        run: gh release create "v$VERSION" dist/* --title "v$VERSION" --generate-notes --verify-tag
-
-      - name: Push version bump to main
-        if: steps.version.outputs.next != ''
-        run: git push origin HEAD:main
+        run: gh release create "v$VERSION" --title "v$VERSION" --generate-notes --verify-tag
