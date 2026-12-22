@@ -1,6 +1,9 @@
 {
   "name": "remind",
-  "owner": { "name": "YOUR_NAME" },
+  "description": "Conversational reminders for Claude Code.",
+  "owner": {
+    "name": "YOUR_NAME"
+  },
   "plugins": [
     {
       "name": "remind",
