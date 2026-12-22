@@ -47,7 +47,9 @@ Resolve natural language yourself from today's date: "end of the week" = Friday 
 
 scope: "project" (default) for things about this codebase, "global" for anything else.
 
-After creating it, tell the user the resolved time from the result in one short line.`
+After creating it, tell the user the resolved time from the result in one short line.
+
+Offering reminders: when the user mentions something they need to do at a later time, outside the current task ("I need to renew the cert by Friday", "I should check this after tomorrow's deploy"), offer once, in one short line at the end of your reply, to set a reminder. Don't create it until they say yes, and don't offer again if they ignore or decline it. Don't offer for things that happen within the current task ("after this test passes").`
 
 async function add(c: Ctx, args: AddArgs): Promise<Reminder> {
   const message = typeof args.message === 'string' ? args.message.trim() : ''
