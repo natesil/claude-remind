@@ -127,20 +127,20 @@ test('add, fire, tell Claude, done', async ($, on) => {
   expect(files.get(globalFile)).toBe(before)
 
   // Edit reschedules it, earlier or later, and keeps the message
-  expect(await tool({ tool: 'mcp__remind__edit', id: globalId, at: '2026-12-22 13:00' })).toContain('Rescheduled to')
-  expect(files.get(globalFile)).toContain('due: 2026-12-22T13:00:00-05:00')
+  expect(await tool({ tool: 'mcp__remind__edit', id: globalId, at: '2026-12-21 10:00' })).toContain('Rescheduled to')
+  expect(files.get(globalFile)).toContain('due: 2026-12-21T10:00:00-05:00')
   expect(files.get(globalFile)).toContain('Renew domain')
 
   // Edit changes the message and keeps the time
   expect((await remind(`edit ${globalId} Renew both domains`)).text).toBe('Updated: Renew both domains')
-  expect(files.get(globalFile)).toContain('due: 2026-12-22T13:00:00-05:00')
+  expect(files.get(globalFile)).toContain('due: 2026-12-21T10:00:00-05:00')
 
   // Edit needs something to change, and a time it can read
   expect((await remind(`edit ${globalId}`)).text).toContain('Error')
   expect((await remind(`edit ${globalId} --at whenever`)).text).toContain("can't read time")
 
   // Once due, a new message leaves it due, and snooze works
-  await clock.advance(2 * 24 * 60 * 60_000)
+  await clock.advance(60 * 60_000)
   const firedFile = `${base}/home/.claude/reminders/fired/${globalId}.md`
   await remind(`edit ${globalId} Renew all domains`)
   expect(files.get(firedFile)).toContain('Renew all domains')
