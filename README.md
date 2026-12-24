@@ -10,7 +10,7 @@ Claude creates a reminder for Friday 9am. When it comes due in an open session, 
 - a row above the prompt with **Done**, **Snooze 1h** and **Hide**
 - a one-line "BTW" from Claude in its next reply
 
-Tell Claude "that's done" or "push it to tomorrow" and it marks or snoozes it.
+Tell Claude "that's done" or "push it to tomorrow" and it marks or snoozes it. Say "I meant Thursday" and it reschedules one that hasn't come due yet.
 
 Reminders are Markdown files in `.claude/reminders/` (project) or `~/.claude/reminders/` (global), so you can read, edit or delete them by hand. A reminder that comes due while no session is open fires when the next one starts. If several sessions are open, exactly one fires it.
 
@@ -49,11 +49,13 @@ Ask Claude conversationally, or use the command:
 /remind add --at "2026-12-25 09:00" check CI
 /remind add --at 5pm --global call the bank
 /remind list
+/remind edit <id> --at "2026-12-24 13:00"
+/remind edit <id> check CI on main
 /remind done <id>
 /remind snooze <id> --in 1h
 ```
 
-`--in` takes `30m`, `2h`, `1h30m`, `3d`, `1w`. `--at` takes `YYYY-MM-DD HH:MM`, `YYYY-MM-DD` (9am), a clock time like `9am` or `17:30` (today, or tomorrow if past), or RFC3339 with an offset. Reminders are project-scoped unless you pass `--global`. Ids can be shortened to any unique prefix.
+`--in` takes `30m`, `2h`, `1h30m`, `3d`, `1w`. `--at` takes `YYYY-MM-DD HH:MM`, `YYYY-MM-DD` (9am), a clock time like `9am` or `17:30` (today, or tomorrow if past), or RFC3339 with an offset. `edit` changes the time, the message or both on any open reminder; `snooze` only works once a reminder has come due. Reminders are project-scoped unless you pass `--global`. Ids can be shortened to any unique prefix.
 
 ### Time zone
 

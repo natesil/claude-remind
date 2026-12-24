@@ -51,22 +51,30 @@ After creating it, tell the user the resolved time from the result in one short 
 
 Offering reminders: when the user mentions something they need to do at a later time, outside the current task ("I need to renew the cert by Friday", "I should check this after tomorrow's deploy"), offer once, in one short line at the end of your reply, to set a reminder. Don't create it until they say yes, and don't offer again if they ignore or decline it. Don't offer for things that happen within the current task ("after this test passes").`
 
+type When = { in?: unknown; at?: unknown }
+
+/** The time "in" or "at" asks for, or null if neither was given. */
+function resolveDue(when: When, now: number, zone: string): number | null {
+  if (typeof when.in === 'string' && when.in.trim()) {
+    const ms = parseDuration(when.in)
+    if (ms === null) throw new Error(`can't read duration "${when.in}" (try 30m, 2h, 3d)`)
+    return now + ms
+  }
+  if (typeof when.at === 'string' && when.at.trim()) {
+    const ms = parseAt(when.at, now, zone)
+    if (ms === null) throw new Error(`can't read time "${when.at}" (try "2026-12-25 09:00")`)
+    return ms
+  }
+  return null
+}
+
 async function add(c: Ctx, args: AddArgs): Promise<Reminder> {
   const message = typeof args.message === 'string' ? args.message.trim() : ''
   if (!message) throw new Error('message is required')
 
   const now = await c.now()
-  let dueMs: number | null = null
-  if (typeof args.in === 'string' && args.in.trim()) {
-    const ms = parseDuration(args.in)
-    if (ms === null) throw new Error(`can't read duration "${args.in}" (try 30m, 2h, 3d)`)
-    dueMs = now + ms
-  } else if (typeof args.at === 'string' && args.at.trim()) {
-    dueMs = parseAt(args.at, now, c.zone)
-    if (dueMs === null) throw new Error(`can't read time "${args.at}" (try "2026-12-25 09:00")`)
-  } else {
-    throw new Error('give "in" or "at"')
-  }
+  const dueMs = resolveDue(args, now, c.zone)
+  if (dueMs === null) throw new Error('give "in" or "at"')
 
   const scope: Scope = args.scope === 'global' ? 'global' : 'project'
   const reminder: Reminder = {
@@ -104,21 +112,37 @@ async function done(c: Ctx, id: string): Promise<Reminder> {
   return completed
 }
 
-async function snooze(c: Ctx, id: string, when: { in?: string; at?: string }): Promise<Reminder> {
+/** Put off a reminder that has already come due. */
+async function snooze(c: Ctx, id: string, when: When): Promise<Reminder> {
   const r = await store.find(c, id)
   if (!r) throw new Error(`no open reminder with id ${id}`)
-  const now = await c.now()
-  let dueMs: number | null
-  if (when.at) {
-    dueMs = parseAt(when.at, now, c.zone)
-  } else {
-    const ms = parseDuration(when.in ?? SNOOZE_DEFAULT)
-    dueMs = ms === null ? null : now + ms
-  }
+  if (r.status !== 'fired') throw new Error(`${r.id} hasn't come due yet; use edit to change its time`)
+  const dueMs = resolveDue(when.in || when.at ? when : { in: SNOOZE_DEFAULT }, await c.now(), c.zone)
   if (dueMs === null) throw new Error(`can't read snooze time`)
   const next = await store.reschedule(c, r, toLocalIso(dueMs, c.zone))
   await c.setDue(list => list.filter(x => x.id !== r.id))
   return next
+}
+
+/** Change the time, the message, or both. Returns what to tell the user. */
+async function edit(c: Ctx, id: string, changes: When & { message?: unknown }): Promise<string> {
+  const r = await store.find(c, id)
+  if (!r) throw new Error(`no open reminder with id ${id}`)
+  const dueMs = resolveDue(changes, await c.now(), c.zone)
+  const message = typeof changes.message === 'string' ? changes.message.trim() : ''
+  if (dueMs === null && !message) throw new Error('give a new time ("in" or "at"), a new message, or both')
+
+  const edited = message ? { ...r, body: message } : r
+  if (dueMs === null) {
+    // Only the wording changed: a reminder that is showing stays showing
+    await store.save(c, edited)
+    await c.setDue(list => list.map(x => (x.id === r.id ? edited : x)))
+    return `Updated: ${edited.body}`
+  }
+  const next = await store.reschedule(c, edited, toLocalIso(dueMs, c.zone))
+  await c.setDue(list => list.filter(x => x.id !== r.id))
+  void check(c).catch(() => {}) // the new time might already have passed
+  return `Rescheduled to ${formatWhen(next.due, c.zone)}: ${next.body}`
 }
 
 function describe(r: Reminder, zone: string): string {
@@ -158,7 +182,8 @@ const USAGE = `Usage:
   /remind add --at "2026-12-25 09:00" [--global] renew domain
   /remind list
   /remind done <id>
-  /remind snooze <id> [--in 1h | --at TIME]`
+  /remind edit <id> [--in 2h | --at TIME] [new message]
+  /remind snooze <id> [--in 1h | --at TIME]   (once it has come due)`
 
 async function runCommand(c: Ctx, line: string): Promise<string> {
   const [sub = 'list', ...args] = words(line)
@@ -177,6 +202,8 @@ async function runCommand(c: Ctx, line: string): Promise<string> {
       const r = await done(c, rest[0] ?? '')
       return `Done: ${r.body}`
     }
+    case 'edit':
+      return edit(c, rest[0] ?? '', { message: rest.slice(1).join(' '), in: str(opts.in), at: str(opts.at) })
     case 'snooze': {
       const r = await snooze(c, rest[0] ?? '', { in: str(opts.in), at: str(opts.at) })
       return `Snoozed until ${formatWhen(r.due, c.zone)}: ${r.body}`
@@ -236,8 +263,24 @@ export const register: Register = on => {
       inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
     })
     await $.tool.register({
+      name: 'edit',
+      description:
+        'Change an open reminder by id: its time ("in" or "at"), its message, or both. Use to reschedule or correct a reminder, e.g. "I meant Thursday" or "make that 3pm". To put off one that has already come due, use snooze.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          message: { type: 'string', description: 'New text; leave out to keep the current text' },
+          in: { type: 'string', description: 'New time as a duration from now, e.g. "2h"' },
+          at: { type: 'string', description: 'New exact time, e.g. "2026-12-25 09:00"' },
+        },
+        required: ['id'],
+      },
+    })
+    await $.tool.register({
       name: 'snooze',
-      description: 'Push a reminder later by id. Give "in" (e.g. "1h") or "at" (e.g. "2026-12-25 09:00"); defaults to 1h.',
+      description:
+        'Put off a reminder that has already come due, by id. Give "in" (e.g. "1h") or "at" (e.g. "2026-12-25 09:00"); defaults to 1h. Fails on reminders that have not come due: use edit for those.',
       inputSchema: {
         type: 'object',
         properties: { id: { type: 'string' }, in: { type: 'string' }, at: { type: 'string' } },
@@ -246,8 +289,8 @@ export const register: Register = on => {
     })
     await $.command.register({
       name: 'remind',
-      description: 'Manage reminders: add, list, done, snooze',
-      argumentHint: 'add --in 2h message | list | done <id> | snooze <id> --in 1h',
+      description: 'Manage reminders: add, list, edit, done, snooze',
+      argumentHint: 'add --in 2h message | list | edit <id> --at TIME | done <id> | snooze <id> --in 1h',
     })
 
     const c: Ctx = {
@@ -288,6 +331,13 @@ export const register: Register = on => {
 
   on('tool.run', { tool: 'mcp__remind__done' }, (_, e) =>
     guard(async () => `Done: ${(await done(need(), String((e as { id?: unknown }).id ?? ''))).body}`),
+  )
+
+  on('tool.run', { tool: 'mcp__remind__edit' }, (_, e) =>
+    guard(() => {
+      const args = e as { id?: unknown; message?: unknown; in?: unknown; at?: unknown }
+      return edit(need(), String(args.id ?? ''), args)
+    }),
   )
 
   on('tool.run', { tool: 'mcp__remind__snooze' }, (_, e) =>
