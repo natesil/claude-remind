@@ -2,6 +2,8 @@
 
 Conversational reminders for Claude Code, built as a mod.
 
+![Setting, completing, listing and snoozing reminders in Claude Code](docs/demo.gif)
+
 > "Remind me to check on this ticket at the end of the week."
 
 Claude creates a reminder for Friday 9am. When it comes due in an open session, you get:
