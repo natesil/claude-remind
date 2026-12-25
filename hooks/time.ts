@@ -4,15 +4,15 @@
 // local methods: every conversion names the user's IANA time zone and goes
 // through Intl, which carries the time zone database.
 
-const UNITS: Record<string, number> = { w: 604_800_000, d: 86_400_000, h: 3_600_000, m: 60_000 }
+const UNITS: Record<string, number> = { w: 604_800_000, d: 86_400_000, h: 3_600_000, m: 60_000, s: 1_000 }
 
-/** "90m", "2h", "1h30m", "3d", "1w" -> milliseconds, or null if not a duration. */
+/** "30s", "90m", "2h", "1h30m", "3d", "1w" -> milliseconds, or null if not a duration. */
 export function parseDuration(s: string): number | null {
   const text = s.trim().toLowerCase().replace(/\s+/g, '')
-  if (!/^(\d+[wdhm])+$/.test(text)) return null
+  if (!/^(\d+[wdhms])+$/.test(text)) return null
 
   let ms = 0
-  for (const [, n, unit] of text.matchAll(/(\d+)([wdhm])/g)) {
+  for (const [, n, unit] of text.matchAll(/(\d+)([wdhms])/g)) {
     ms += Number(n) * (UNITS[unit as string] ?? 0)
   }
   return ms > 0 ? ms : null

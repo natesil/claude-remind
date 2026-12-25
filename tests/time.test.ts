@@ -6,6 +6,8 @@ const NY = 'America/New_York'
 const utc = (iso: string) => Date.parse(iso)
 
 test('durations', async () => {
+  expect(parseDuration('10s')).toBe(10_000)
+  expect(parseDuration('1m30s')).toBe(90_000)
   expect(parseDuration('30m')).toBe(30 * 60_000)
   expect(parseDuration('2h')).toBe(2 * 3_600_000)
   expect(parseDuration('1h30m')).toBe(90 * 60_000)

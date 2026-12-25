@@ -55,7 +55,7 @@ Ask Claude conversationally, or use the command:
 /remind snooze <id> --in 1h
 ```
 
-`--in` takes `30m`, `2h`, `1h30m`, `3d`, `1w`. `--at` takes `YYYY-MM-DD HH:MM`, `YYYY-MM-DD` (9am), a clock time like `9am` or `17:30` (today, or tomorrow if past), or RFC3339 with an offset. `edit` changes the time, the message or both on any open reminder; `snooze` only works once a reminder has come due. Reminders are project-scoped unless you pass `--global`. Ids can be shortened to any unique prefix.
+`--in` takes `30s`, `30m`, `2h`, `1h30m`, `3d`, `1w`. `--at` takes `YYYY-MM-DD HH:MM`, `YYYY-MM-DD` (9am), a clock time like `9am` or `17:30` (today, or tomorrow if past), or RFC3339 with an offset. `edit` changes the time, the message or both on any open reminder; `snooze` only works once a reminder has come due. Reminders are project-scoped unless you pass `--global`. Ids can be shortened to any unique prefix.
 
 ### Time zone
 

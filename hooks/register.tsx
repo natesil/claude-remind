@@ -5,7 +5,7 @@ import type { Reminder, Scope } from '../types'
 import * as store from './reminders'
 import { formatWhen, parseAt, parseDuration, pickZone, toLocalIso } from './time'
 
-const CHECK_EVERY_MS = 30_000
+const CHECK_EVERY_MS = 10_000
 const SNOOZE_DEFAULT = '1h'
 
 /** Reminders that came due this session, shown above the prompt. */
@@ -23,6 +23,8 @@ type Ctx = store.Io & {
   /** The user's IANA time zone; the sandbox itself runs in UTC */
   zone: string
   now: () => Promise<number>
+  /** Run fn once after ms; a timer for a reminder due before the next poll */
+  after: (ms: number, fn: () => void) => void
   alert: (r: Reminder) => void
   getDue: () => Promise<Reminder[]>
   setDue: (fn: (list: Reminder[]) => Reminder[]) => Promise<void>
@@ -40,7 +42,7 @@ type AddArgs = { message?: unknown; at?: unknown; in?: unknown; scope?: unknown 
 const addDescription = (zone: string) => `Create a reminder for the user. It surfaces in Claude Code when it comes due.
 
 Give exactly one of:
-- "in": a duration from now, e.g. "30m", "2h", "1h30m", "3d", "1w"
+- "in": a duration from now, e.g. "30s", "30m", "2h", "1h30m", "3d", "1w"
 - "at": an exact time. Prefer "YYYY-MM-DD HH:MM" in the user's local time (${zone}); RFC3339 with offset also works.
 
 Resolve natural language yourself from today's date: "end of the week" = Friday 9:00, "tomorrow" = tomorrow 9:00, "tonight" = today 18:00, "next week" = next Monday 9:00. Use "in" for "in N minutes/hours".
@@ -57,7 +59,7 @@ type When = { in?: unknown; at?: unknown }
 function resolveDue(when: When, now: number, zone: string): number | null {
   if (typeof when.in === 'string' && when.in.trim()) {
     const ms = parseDuration(when.in)
-    if (ms === null) throw new Error(`can't read duration "${when.in}" (try 30m, 2h, 3d)`)
+    if (ms === null) throw new Error(`can't read duration "${when.in}" (try 30s, 30m, 2h, 3d)`)
     return now + ms
   }
   if (typeof when.at === 'string' && when.at.trim()) {
@@ -86,8 +88,8 @@ async function add(c: Ctx, args: AddArgs): Promise<Reminder> {
     body: message,
   }
   await store.save(c, reminder)
-  // Something might already be due (e.g. "in 0m" or a time in the past)
-  void check(c)
+  // Fire on time rather than at the next poll; also covers a time already past
+  c.after(Math.max(0, dueMs - now) + 250, () => void check(c).catch(() => {}))
   return reminder
 }
 
@@ -121,6 +123,7 @@ async function snooze(c: Ctx, id: string, when: When): Promise<Reminder> {
   if (dueMs === null) throw new Error(`can't read snooze time`)
   const next = await store.reschedule(c, r, toLocalIso(dueMs, c.zone))
   await c.setDue(list => list.filter(x => x.id !== r.id))
+  c.after(Math.max(0, dueMs - (await c.now())) + 250, () => void check(c).catch(() => {}))
   return next
 }
 
@@ -141,7 +144,7 @@ async function edit(c: Ctx, id: string, changes: When & { message?: unknown }): 
   }
   const next = await store.reschedule(c, edited, toLocalIso(dueMs, c.zone))
   await c.setDue(list => list.filter(x => x.id !== r.id))
-  void check(c).catch(() => {}) // the new time might already have passed
+  c.after(Math.max(0, dueMs - (await c.now())) + 250, () => void check(c).catch(() => {}))
   return `Rescheduled to ${formatWhen(next.due, c.zone)}: ${next.body}`
 }
 
@@ -302,6 +305,9 @@ export const register: Register = on => {
       cwd: () => $.session.cwd(),
       home: async () => (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE')),
       now: () => $.clock.now(),
+      after: (ms, fn) => {
+        $.clock.after(ms, fn)
+      },
       alert: r => {
         $.ui.toast(`⏰ ${r.body}`, { timeoutMs: 10_000 })
         void $.ui.notify(r.body, { title: 'Reminder' }).catch(() => {})
