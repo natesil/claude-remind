@@ -2,8 +2,16 @@
   "name": "remind",
   "version": "1.0.0",
   "description": "Conversational reminders for Claude Code. Due reminders surface right in your session.",
-  "author": { "name": "YOUR_NAME" },
+  "author": {
+    "name": "Nathan Silverman"
+  },
+  "homepage": "https://github.com/natesil/claude-remind",
+  "repository": "https://github.com/natesil/claude-remind",
   "license": "MIT",
-  "keywords": ["reminders", "productivity", "mod"],
+  "keywords": [
+    "reminders",
+    "productivity",
+    "mod"
+  ],
   "types": "./types/index.d.ts"
 }

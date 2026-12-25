@@ -2,7 +2,7 @@
   "name": "remind",
   "description": "Conversational reminders for Claude Code.",
   "owner": {
-    "name": "YOUR_NAME"
+    "name": "Nathan Silverman"
   },
   "plugins": [
     {

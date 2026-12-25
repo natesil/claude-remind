@@ -220,6 +220,10 @@ function text(t: string) {
   return { result: t, content: [{ type: 'text' as const, text: t }] }
 }
 
+function failed(err: unknown) {
+  return text(`Error: ${err instanceof Error ? err.message : String(err)}`)
+}
+
 async function guard(fn: () => Promise<string>) {
   try {
     return text(await fn())
@@ -331,20 +335,20 @@ export const register: Register = on => {
       const r = await add(c, e as AddArgs)
       return `Reminder ${r.id} set for ${formatWhen(r.due, c.zone)} (${r.due}), ${r.scope} scope: ${r.body}`
     }),
-  )
+  ).catch(($, e, next) => failed(next.error))
 
-  on('tool.run', { tool: 'mcp__remind__list' }, () => guard(() => list(need())))
+  on('tool.run', { tool: 'mcp__remind__list' }, () => guard(() => list(need()))).catch(($, e, next) => failed(next.error))
 
   on('tool.run', { tool: 'mcp__remind__done' }, (_, e) =>
     guard(async () => `Done: ${(await done(need(), String((e as { id?: unknown }).id ?? ''))).body}`),
-  )
+  ).catch(($, e, next) => failed(next.error))
 
   on('tool.run', { tool: 'mcp__remind__edit' }, (_, e) =>
     guard(() => {
       const args = e as { id?: unknown; message?: unknown; in?: unknown; at?: unknown }
       return edit(need(), String(args.id ?? ''), args)
     }),
-  )
+  ).catch(($, e, next) => failed(next.error))
 
   on('tool.run', { tool: 'mcp__remind__snooze' }, (_, e) =>
     guard(async () => {
@@ -356,7 +360,7 @@ export const register: Register = on => {
       })
       return `Snoozed until ${formatWhen(r.due, c.zone)}: ${r.body}`
     }),
-  )
+  ).catch(($, e, next) => failed(next.error))
 
   on('command.run', { command: 'remind' }, async (_, e) => {
     try {
@@ -368,23 +372,26 @@ export const register: Register = on => {
 
   // Catch anything that came due between timer ticks, and tell Claude.
   // Context has to be attached on the way down, before next().
-  on('prompt.submit', async ($, e, next) => {
+  on('prompt.submit', ($, e, next) => {
     if (e.command) return next(e)
-    if (ctx) await check(ctx).catch(() => {})
 
-    const untold = (await read($, due)).filter(r => !told.has(r.id))
-    if (!untold.length) return next(e)
-    untold.forEach(r => told.add(r.id))
+    const withReminders = async () => {
+      if (ctx) await check(ctx).catch(() => {})
+      const untold = (await read($, due)).filter(r => !told.has(r.id))
+      if (!untold.length) return e
+      untold.forEach(r => told.add(r.id))
 
-    const zone = ctx?.zone ?? 'UTC'
-    const lines = untold.map(r => `- [${r.id}] ${r.body} (due ${formatWhen(r.due, zone)})`).join('\n')
-    const note =
-      `<reminders>\nThese reminders the user set have come due:\n${lines}\n` +
-      `Mention them in one short "BTW" line in your reply, then carry on with the request. ` +
-      `If the user says one is handled, call the remind done tool; to push it later, the snooze tool.\n</reminders>`
+      const zone = ctx?.zone ?? 'UTC'
+      const lines = untold.map(r => `- [${r.id}] ${r.body} (due ${formatWhen(r.due, zone)})`).join('\n')
+      const note =
+        `<reminders>\nThese reminders the user set have come due:\n${lines}\n` +
+        `Mention them in one short "BTW" line in your reply, then carry on with the request. ` +
+        `If the user says one is handled, call the remind done tool; to push it later, the snooze tool.\n</reminders>`
+      return { ...e, context: [...(e.context ?? []), note] }
+    }
 
-    return next({ ...e, context: [...(e.context ?? []), note] })
-  })
+    return withReminders().then(next)
+  }).catch(($, e, next) => next(e)) // a failure here must never block the prompt
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const items = await read($, due)
