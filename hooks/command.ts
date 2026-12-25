@@ -9,8 +9,10 @@ function words(line: string): string[] {
   return [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(m => m[1] ?? m[2] ?? m[3] ?? '')
 }
 
-function flags(args: string[]): { opts: Record<string, string | true>; rest: string[] } {
-  const opts: Record<string, string | true> = {}
+type Options = { in?: string; at?: string; scope?: string }
+
+function flags(args: string[]): { opts: Options; rest: string[] } {
+  const opts: Options = {}
   const rest: string[] = []
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? ''
@@ -24,7 +26,7 @@ function flags(args: string[]): { opts: Record<string, string | true>; rest: str
         value += ` ${time}`
         i++
       }
-      opts[arg.slice(2)] = value
+      opts[arg === '--at' ? 'at' : 'in'] = value
     } else {
       rest.push(arg)
     }
@@ -43,11 +45,10 @@ const USAGE = `Usage:
 export async function runCommand(c: Ctx, line: string): Promise<string> {
   const [sub = 'list', ...args] = words(line)
   const { opts, rest } = flags(args)
-  const str = (v: string | true | undefined) => (typeof v === 'string' ? v : undefined)
 
   switch (sub) {
     case 'add': {
-      const r = await add(c, { message: rest.join(' '), in: str(opts.in), at: str(opts.at), scope: str(opts.scope) })
+      const r = await add(c, { ...opts, message: rest.join(' ') })
       return `Reminder set for ${formatWhen(r.due, c.zone)}: ${r.body}`
     }
     case 'list':
@@ -58,9 +59,9 @@ export async function runCommand(c: Ctx, line: string): Promise<string> {
       return `Done: ${r.body}`
     }
     case 'edit':
-      return edit(c, rest[0] ?? '', { message: rest.slice(1).join(' '), in: str(opts.in), at: str(opts.at) })
+      return edit(c, rest[0] ?? '', { ...opts, message: rest.slice(1).join(' ') })
     case 'snooze': {
-      const r = await snooze(c, rest[0] ?? '', { in: str(opts.in), at: str(opts.at) })
+      const r = await snooze(c, rest[0] ?? '', opts)
       return `Snoozed until ${formatWhen(r.due, c.zone)}: ${r.body}`
     }
     default:

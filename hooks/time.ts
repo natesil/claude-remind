@@ -96,14 +96,13 @@ export function fromLocal(zone: string, year: number, month: number, day: number
 }
 
 /**
- * An absolute time:
+ * A full date, with or without a time:
  *   2026-12-25T09:00:00-05:00   RFC3339 (offset or Z)
  *   2026-12-25 09:00            local time (seconds are allowed and dropped)
  *   2026-12-25                  local, 9:00
- *   09:00 / 9am / 5:30pm        today, or tomorrow if already past
  * Returns epoch milliseconds, or null if it can't be read.
  */
-export function parseAt(s: string, now: number, zone: string): number | null {
+export function parseDate(s: string, zone: string): number | null {
   const text = s.trim()
 
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i.test(text)) {
@@ -111,22 +110,24 @@ export function parseAt(s: string, now: number, zone: string): number | null {
     return Number.isNaN(ms) ? null : ms
   }
 
-  const dateTime = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::[0-5]\d)?)?$/)
-  if (dateTime) {
-    const [, ys, mos, ds, hs = '9', mis = '0'] = dateTime
-    const [y, mo, d, h, mi] = [ys, mos, ds, hs, mis].map(Number) as [number, number, number, number, number]
-    if (mo < 1 || mo > 12 || d < 1 || d > daysIn(y, mo) || h > 23 || mi > 59) return null
-    return fromLocal(zone, y, mo, d, h, mi)
-  }
+  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::[0-5]\d)?)?$/)
+  if (!match) return null
+  const [, ys, mos, ds, hs = '9', mis = '0'] = match
+  const [y, mo, d, h, mi] = [ys, mos, ds, hs, mis].map(Number) as [number, number, number, number, number]
+  if (mo < 1 || mo > 12 || d < 1 || d > daysIn(y, mo) || h > 23 || mi > 59) return null
+  return fromLocal(zone, y, mo, d, h, mi)
+}
 
-  const clock = parseClock(text)
-  if (clock) {
-    const today = partsIn(now, zone)
-    const at = fromLocal(zone, today.year, today.month, today.day, clock.h, clock.m)
-    return at > now ? at : fromLocal(zone, today.year, today.month, today.day + 1, clock.h, clock.m)
-  }
+/** A full date as above, or a clock time ("09:00", "9am", "5:30pm"): today, or tomorrow if past. */
+export function parseAt(s: string, now: number, zone: string): number | null {
+  const date = parseDate(s, zone)
+  if (date !== null) return date
 
-  return null
+  const clock = parseClock(s.trim())
+  if (!clock) return null
+  const today = partsIn(now, zone)
+  const at = fromLocal(zone, today.year, today.month, today.day, clock.h, clock.m)
+  return at > now ? at : fromLocal(zone, today.year, today.month, today.day + 1, clock.h, clock.m)
 }
 
 function daysIn(year: number, month: number): number {

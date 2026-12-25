@@ -14,7 +14,7 @@ export type Reminder = {
 declare module 'claude-code' {
   interface PluginState {
     remind: {
-      /** Reminders that came due this session and are still shown above the prompt */
+      /** Due reminders not yet closed, shown above the prompt */
       due: Reminder[]
     }
   }

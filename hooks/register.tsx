@@ -14,7 +14,7 @@ import { formatWhen, pickZone } from './time'
 
 const CHECK_EVERY_MS = 10_000
 
-/** Reminders that came due this session, shown above the prompt. */
+/** Due reminders not yet closed, shown above the prompt. */
 const due = atom({ plugin: 'remind', key: 'due' } as const, [] as Reminder[])
 
 /** Ids Claude has already been told about this session. */
@@ -58,62 +58,64 @@ export const register: Register = on => {
       timezoneFile: await $.fs.read('/etc/timezone').catch(() => undefined),
     })
 
-    await $.tool.register({
-      name: 'add',
-      description: addDescription(zone),
-      isDeferred: false,
-      inputSchema: {
-        type: 'object',
-        properties: {
-          message: { type: 'string', description: 'What to remind the user about' },
-          in: { type: 'string', description: 'Duration from now, e.g. "2h"' },
-          at: { type: 'string', description: 'Exact time, e.g. "2026-12-25 09:00"' },
-          scope: { type: 'string', enum: ['project', 'global'] },
+    await Promise.all([
+      $.tool.register({
+        name: 'add',
+        description: addDescription(zone),
+        isDeferred: false,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            message: { type: 'string', description: 'What to remind the user about' },
+            in: { type: 'string', description: 'Duration from now, e.g. "2h"' },
+            at: { type: 'string', description: 'Exact time, e.g. "2026-12-25 09:00"' },
+            scope: { type: 'string', enum: ['project', 'global'] },
+          },
+          required: ['message'],
         },
-        required: ['message'],
-      },
-    })
-    await $.tool.register({
-      name: 'list',
-      description: 'List the user\'s open reminders (pending and due), with ids.',
-      isReadOnly: true,
-      inputSchema: { type: 'object', properties: {} },
-    })
-    await $.tool.register({
-      name: 'done',
-      description: 'Mark a reminder as done by id. Use when the user says they handled a reminder.',
-      inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
-    })
-    await $.tool.register({
-      name: 'edit',
-      description:
-        'Change an open reminder by id: its time ("in" or "at"), its message, or both. Use to reschedule or correct a reminder, e.g. "I meant Thursday" or "make that 3pm". To put off one that has already come due, use snooze.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          id: { type: 'string' },
-          message: { type: 'string', description: 'New text; leave out to keep the current text' },
-          in: { type: 'string', description: 'New time as a duration from now, e.g. "2h"' },
-          at: { type: 'string', description: 'New exact time, e.g. "2026-12-25 09:00"' },
+      }),
+      $.tool.register({
+        name: 'list',
+        description: 'List the user\'s open reminders (pending and due), with ids.',
+        isReadOnly: true,
+        inputSchema: { type: 'object', properties: {} },
+      }),
+      $.tool.register({
+        name: 'done',
+        description: 'Mark a reminder as done by id. Use when the user says they handled a reminder.',
+        inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+      }),
+      $.tool.register({
+        name: 'edit',
+        description:
+          'Change an open reminder by id: its time ("in" or "at"), its message, or both. Use to reschedule or correct a reminder, e.g. "I meant Thursday" or "make that 3pm". To put off one that has already come due, use snooze.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            message: { type: 'string', description: 'New text; leave out to keep the current text' },
+            in: { type: 'string', description: 'New time as a duration from now, e.g. "2h"' },
+            at: { type: 'string', description: 'New exact time, e.g. "2026-12-25 09:00"' },
+          },
+          required: ['id'],
         },
-        required: ['id'],
-      },
-    })
-    await $.tool.register({
-      name: 'snooze',
-      description:
-        'Put off a reminder that has already come due, by id. Give "in" (e.g. "1h") or "at" (e.g. "2026-12-25 09:00"); defaults to 1h. Fails on reminders that have not come due: use edit for those.',
-      inputSchema: {
-        type: 'object',
-        properties: { id: { type: 'string' }, in: { type: 'string' }, at: { type: 'string' } },
-        required: ['id'],
-      },
-    })
-    await $.command.register({
-      name: 'remind',
-      description: 'Manage reminders: add, list, edit, done, snooze',
-      argumentHint: 'add --in 2h message | list | edit <id> --at TIME | done <id> | snooze <id> --in 1h',
-    })
+      }),
+      $.tool.register({
+        name: 'snooze',
+        description:
+          'Put off a reminder that has already come due, by id. Give "in" (e.g. "1h") or "at" (e.g. "2026-12-25 09:00"); defaults to 1h. Fails on reminders that have not come due: use edit for those.',
+        inputSchema: {
+          type: 'object',
+          properties: { id: { type: 'string' }, in: { type: 'string' }, at: { type: 'string' } },
+          required: ['id'],
+        },
+      }),
+      $.command.register({
+        name: 'remind',
+        description: 'Manage reminders: add, list, edit, done, snooze',
+        argumentHint: 'add --in 2h message | list | edit <id> --at TIME | done <id> | snooze <id> --in 1h',
+      }),
+    ])
 
     const c: Ctx = {
       zone,
@@ -178,38 +180,28 @@ export const register: Register = on => {
     guard(async () => {
       const args = e as { id?: unknown; in?: unknown; at?: unknown }
       const c = need()
-      const r = await snooze(c, String(args.id ?? ''), {
-        in: typeof args.in === 'string' ? args.in : undefined,
-        at: typeof args.at === 'string' ? args.at : undefined,
-      })
+      const r = await snooze(c, String(args.id ?? ''), args)
       return `Snoozed until ${formatWhen(r.due, c.zone)}: ${r.body}`
     }),
   ).catch(($, e, next) => failed(next.error))
 
   on('command.run', { command: 'remind' }, async (_, e) => {
-    try {
-      return { text: await runCommand(need(), e.args) }
-    } catch (err) {
-      return { text: `Error: ${err instanceof Error ? err.message : String(err)}` }
-    }
+    const answer = await guard(() => runCommand(need(), e.args))
+    return { text: answer.result }
   })
 
   // Catch anything that came due between timer ticks, and tell Claude.
   // Context has to be attached on the way down, before next().
-  on('prompt.submit', ($, e, next) => {
+  on('prompt.submit', async ($, e, next) => {
     if (e.command) return next(e)
 
-    const withReminders = async () => {
-      if (ctx) await check(ctx).catch(() => {})
-      const untold = (await read($, due)).filter(r => !told.has(r.id))
-      if (!untold.length) return e
-      untold.forEach(r => told.add(r.id))
+    if (ctx) await check(ctx).catch(() => {})
+    const untold = (await read($, due)).filter(r => !told.has(r.id))
+    if (!untold.length) return next(e)
 
-      const note = dueNote(untold, ctx?.zone ?? 'UTC')
-      return { ...e, context: [...(e.context ?? []), note] }
-    }
-
-    return withReminders().then(next)
+    untold.forEach(r => told.add(r.id))
+    const note = dueNote(untold, ctx?.zone ?? 'UTC')
+    return next({ ...e, context: [...(e.context ?? []), note] })
   }).catch(($, e, next) => next(e)) // a failure here must never block the prompt
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

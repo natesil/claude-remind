@@ -21,7 +21,7 @@
 //   Message body.
 
 import type { Reminder, Scope, Status } from '../types'
-import { parseAt, toLocalIso } from './time'
+import { parseDate, toLocalIso } from './time'
 
 /** The file and environment access the store needs; the mod builds it from `$`. */
 export type Io = {
@@ -39,7 +39,7 @@ export type Io = {
 
 const SCOPES: readonly Scope[] = ['project', 'global']
 
-export async function root(io: Io, scope: Scope): Promise<string> {
+async function root(io: Io, scope: Scope): Promise<string> {
   if (scope === 'project') return `${await io.projectRoot()}/.claude`
   const home = await io.home()
   if (!home) throw new Error('cannot find home directory for global reminders')
@@ -60,7 +60,7 @@ export function newId(now: number): string {
   return `${now.toString(36)}-${rand}`
 }
 
-export function parse(text: string, scope: Scope, zone = 'UTC'): Reminder {
+export function parse(text: string, from: { id: string; scope: Scope; zone: string }): Reminder {
   const match = text.replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/)
   if (!match) throw new Error('missing frontmatter')
 
@@ -70,14 +70,13 @@ export function parse(text: string, scope: Scope, zone = 'UTC'): Reminder {
     if (i > 0) fields[line.slice(0, i).trim()] = line.slice(i + 1).trim()
   }
 
-  const { id = '', due: written = '', created = '', status = 'pending' } = fields
-  // A full date only: "9am" would mean a different day each time it's read
-  const ms = /^\d{4}-/.test(written) ? parseAt(written, 0, zone) : null
+  const { due: written = '', created = '', status = 'pending' } = fields
+  const ms = parseDate(written, from.zone)
   if (ms === null) throw new Error('missing or invalid due')
-  const due = /T.*(Z|[+-]\d{2}:?\d{2})$/i.test(written) ? written : toLocalIso(ms, zone)
+  const due = /T.*(Z|[+-]\d{2}:?\d{2})$/i.test(written) ? written : toLocalIso(ms, from.zone)
   if (status !== 'pending' && status !== 'fired' && status !== 'done') throw new Error(`bad status: ${status}`)
 
-  return { id, due, created, status, scope, body: (match[2] ?? '').trim() }
+  return { id: from.id, due, created, status, scope: from.scope, body: (match[2] ?? '').trim() }
 }
 
 export function serialize(r: Reminder): string {
@@ -102,24 +101,28 @@ export async function load(io: Io, status: Status): Promise<Reminder[]> {
     } catch {
       continue // folder doesn't exist yet
     }
-    for (const entry of entries) {
-      if (entry.kind !== 'file' || !entry.name.endsWith('.md')) continue
-      try {
-        const r = parse(await io.read(`${folder}/${entry.name}`), scope, io.zone)
-        // Paths are built from the id, so it must be the real file name
-        out.push({ ...r, id: entry.name.slice(0, -'.md'.length), status })
-      } catch {
-        // Skip files we can't read or parse rather than breaking every check
-      }
-    }
+    const read = entries
+      .filter(entry => entry.kind === 'file' && entry.name.endsWith('.md'))
+      .map(async entry => {
+        const id = entry.name.slice(0, -'.md'.length)
+        const text = await io.read(`${folder}/${entry.name}`)
+        return { ...parse(text, { id, scope, zone: io.zone }), status }
+      })
+    // Skip files we can't read or parse rather than breaking every check
+    for (const r of await Promise.allSettled(read)) if (r.status === 'fulfilled') out.push(r.value)
   }
   return out.sort((a, b) => Date.parse(a.due) - Date.parse(b.due))
+}
+
+/** Reminders not yet done: the due ones, then the pending ones. */
+export async function loadOpen(io: Io): Promise<Reminder[]> {
+  return [...(await load(io, 'fired')), ...(await load(io, 'pending'))]
 }
 
 /** Find a reminder by id (or unique id prefix) that is pending or fired. */
 export async function find(io: Io, id: string): Promise<Reminder | undefined> {
   if (!id) return undefined // an empty prefix would match any reminder
-  const all = [...(await load(io, 'fired')), ...(await load(io, 'pending'))]
+  const all = await loadOpen(io)
   const exact = all.find(r => r.id === id)
   if (exact) return exact
   const matches = all.filter(r => r.id.startsWith(id))
@@ -127,9 +130,9 @@ export async function find(io: Io, id: string): Promise<Reminder | undefined> {
 }
 
 /** Move a reminder to another status, rewriting its file. */
-async function move(io: Io, r: Reminder, status: Status, changes: Partial<Reminder> = {}): Promise<Reminder> {
+async function move(io: Io, r: Reminder, status: Status): Promise<Reminder> {
   const from = await pathOf(io, r)
-  const next: Reminder = { ...r, ...changes, status }
+  const next: Reminder = { ...r, status }
   const to = await pathOf(io, next)
   await io.rename(from, to)
   await io.write(to, serialize(next))
@@ -138,7 +141,7 @@ async function move(io: Io, r: Reminder, status: Status, changes: Partial<Remind
 
 /**
  * Move a pending reminder to fired/. The rename is one step, so when several
- * sessions race only one succeeds; the rest get false.
+ * sessions race only one succeeds; the rest get null.
  */
 export async function claim(io: Io, r: Reminder): Promise<Reminder | null> {
   try {
@@ -153,13 +156,9 @@ export async function complete(io: Io, r: Reminder): Promise<Reminder> {
 }
 
 export async function reschedule(io: Io, r: Reminder, due: string): Promise<Reminder> {
-  if (r.status === 'pending') {
-    const next = { ...r, due }
-    await save(io, next)
-    return next
-  }
+  const next = { ...r, due }
   // Write the new time before the file is back among pending ones, or a check
   // running in between would see the old time and fire it again
-  await save(io, { ...r, due })
-  return move(io, r, 'pending', { due })
+  await save(io, next)
+  return r.status === 'pending' ? next : move(io, next, 'pending')
 }

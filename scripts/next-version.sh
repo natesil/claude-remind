@@ -23,8 +23,7 @@ fi
 IFS=. read -r major minor patch <<<"$version"
 
 bump=0 # 0 none, 1 patch, 2 minor, 3 major
-while IFS= read -r -d $'\x1e' commit; do
-  commit="${commit#$'\n'}" # git log puts a newline between entries
+while IFS= read -r -d '' commit; do
   subject="${commit%%$'\n'*}"
   if [[ "$subject" =~ ^[a-z]+(\([^\)]*\))?!: ]] || grep -qE '^BREAKING[ -]CHANGE:' <<<"$commit"; then
     bump=3
@@ -33,7 +32,7 @@ while IFS= read -r -d $'\x1e' commit; do
   elif [[ "$subject" =~ ^(fix|perf)(\([^\)]*\))?: ]]; then
     (( bump < 1 )) && bump=1
   fi
-done < <(git log "$range" --format='%B%x1e')
+done < <(git log -z "$range" --format=%B)
 
 if [ -z "$last_tag" ]; then
   (( bump == 3 )) && echo "1.0.0"

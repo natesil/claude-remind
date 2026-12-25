@@ -5,23 +5,23 @@ import type { Reminder, Scope } from '../types'
 import * as store from './reminders'
 import { formatWhen, parseAt, parseDuration, toLocalIso } from './time'
 
-const SNOOZE_DEFAULT = '1h'
+const SNOOZE_DEFAULT_MS = 3_600_000
 /** Longest wait given to a one-off timer; the regular check covers the rest */
 const MAX_TIMER_MS = 86_400_000
 
 /** What the actions need from the engine; register.tsx builds it from `$`. */
 export type Ctx = store.Io & {
   now: () => Promise<number>
-  /** Run fn once after ms; a timer for a reminder due before the next poll */
+  /** Run fn once after ms */
   after: (ms: number, fn: () => void) => void
   alert: (r: Reminder) => void
   getDue: () => Promise<Reminder[]>
   setDue: (fn: (list: Reminder[]) => Reminder[]) => Promise<void>
 }
 
-export type AddArgs = { message?: unknown; at?: unknown; in?: unknown; scope?: unknown }
+type When = { in?: unknown; at?: unknown }
 
-export type When = { in?: unknown; at?: unknown }
+export type AddArgs = When & { message?: unknown; scope?: unknown }
 
 /** Years past this don't fit the four digits a reminder file's date has */
 const LATEST = Date.UTC(9999, 0, 1)
@@ -97,32 +97,43 @@ export async function check(c: Ctx): Promise<void> {
   }
 }
 
-export async function done(c: Ctx, id: string): Promise<Reminder> {
+async function mustFind(c: Ctx, id: string): Promise<Reminder> {
   const r = await store.find(c, id)
   if (!r) throw new Error(`no open reminder with id ${id}`)
+  return r
+}
+
+async function dropRow(c: Ctx, id: string): Promise<void> {
+  await c.setDue(list => list.filter(r => r.id !== id))
+}
+
+async function moveTo(c: Ctx, r: Reminder, dueMs: number, now: number): Promise<Reminder> {
+  const next = await store.reschedule(c, r, toLocalIso(dueMs, c.zone))
+  await dropRow(c, r.id)
+  arm(c, dueMs, now)
+  return next
+}
+
+export async function done(c: Ctx, id: string): Promise<Reminder> {
+  const r = await mustFind(c, id)
   const completed = await store.complete(c, r)
-  await c.setDue(list => list.filter(x => x.id !== r.id))
+  await dropRow(c, r.id)
   return completed
 }
 
 /** Put off a reminder that has already come due. */
 export async function snooze(c: Ctx, id: string, when: When): Promise<Reminder> {
-  const r = await store.find(c, id)
-  if (!r) throw new Error(`no open reminder with id ${id}`)
+  const r = await mustFind(c, id)
   if (r.status !== 'fired') throw new Error(`${r.id} hasn't come due yet; use edit to change its time`)
-  const dueMs = resolveDue(when.in || when.at ? when : { in: SNOOZE_DEFAULT }, await c.now(), c.zone)
-  if (dueMs === null) throw new Error(`can't read snooze time`)
-  const next = await store.reschedule(c, r, toLocalIso(dueMs, c.zone))
-  await c.setDue(list => list.filter(x => x.id !== r.id))
-  arm(c, dueMs, await c.now())
-  return next
+  const now = await c.now()
+  return moveTo(c, r, resolveDue(when, now, c.zone) ?? now + SNOOZE_DEFAULT_MS, now)
 }
 
 /** Change the time, the message, or both. Returns what to tell the user. */
 export async function edit(c: Ctx, id: string, changes: When & { message?: unknown }): Promise<string> {
-  const r = await store.find(c, id)
-  if (!r) throw new Error(`no open reminder with id ${id}`)
-  const dueMs = resolveDue(changes, await c.now(), c.zone)
+  const r = await mustFind(c, id)
+  const now = await c.now()
+  const dueMs = resolveDue(changes, now, c.zone)
   const message = typeof changes.message === 'string' ? changes.message.trim() : ''
   if (dueMs === null && !message) throw new Error('give a new time ("in" or "at"), a new message, or both')
 
@@ -133,9 +144,7 @@ export async function edit(c: Ctx, id: string, changes: When & { message?: unkno
     await c.setDue(list => list.map(x => (x.id === r.id ? edited : x)))
     return `Updated: ${edited.body}`
   }
-  const next = await store.reschedule(c, edited, toLocalIso(dueMs, c.zone))
-  await c.setDue(list => list.filter(x => x.id !== r.id))
-  arm(c, dueMs, await c.now())
+  const next = await moveTo(c, edited, dueMs, now)
   return `Rescheduled to ${formatWhen(next.due, c.zone)}: ${next.body}`
 }
 
@@ -146,6 +155,6 @@ function describe(r: Reminder, zone: string): string {
 }
 
 export async function list(c: Ctx): Promise<string> {
-  const open = [...(await store.load(c, 'fired')), ...(await store.load(c, 'pending'))]
+  const open = await store.loadOpen(c)
   return open.length ? open.map(r => describe(r, c.zone)).join('\n') : 'No reminders.'
 }
