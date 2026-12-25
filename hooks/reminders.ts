@@ -6,7 +6,9 @@
 //   <root>/reminders/done/<id>.md   completed
 //
 // Global root:  ~/.claude
-// Project root: <cwd>/.claude
+// Project root: <project>/.claude
+//
+// The file name is the id; a different id in the frontmatter is ignored.
 //
 // File format:
 //   ---
@@ -25,7 +27,8 @@ export type Io = {
   write: (path: string, text: string) => Promise<void>
   list: (path: string) => Promise<readonly { name: string; kind: string }[]>
   rename: (from: string, to: string) => Promise<void>
-  cwd: () => Promise<string>
+  /** Where the session started; a shell `cd` doesn't move it */
+  projectRoot: () => Promise<string>
   /** The user's home directory */
   home: () => Promise<string | undefined>
 }
@@ -33,7 +36,7 @@ export type Io = {
 const SCOPES: readonly Scope[] = ['project', 'global']
 
 export async function root(io: Io, scope: Scope): Promise<string> {
-  if (scope === 'project') return `${await io.cwd()}/.claude`
+  if (scope === 'project') return `${await io.projectRoot()}/.claude`
   const home = await io.home()
   if (!home) throw new Error('cannot find home directory for global reminders')
   return `${home}/.claude`
@@ -93,7 +96,8 @@ export async function load(io: Io, status: Status): Promise<Reminder[]> {
       if (entry.kind !== 'file' || !entry.name.endsWith('.md')) continue
       try {
         const r = parse(await io.read(`${folder}/${entry.name}`), scope)
-        out.push({ ...r, status })
+        // Paths are built from the id, so it must be the real file name
+        out.push({ ...r, id: entry.name.slice(0, -'.md'.length), status })
       } catch {
         // Skip files we can't read or parse rather than breaking every check
       }
@@ -104,6 +108,7 @@ export async function load(io: Io, status: Status): Promise<Reminder[]> {
 
 /** Find a reminder by id (or unique id prefix) that is pending or fired. */
 export async function find(io: Io, id: string): Promise<Reminder | undefined> {
+  if (!id) return undefined // an empty prefix would match any reminder
   const all = [...(await load(io, 'fired')), ...(await load(io, 'pending'))]
   const exact = all.find(r => r.id === id)
   if (exact) return exact
@@ -143,5 +148,8 @@ export async function reschedule(io: Io, r: Reminder, due: string): Promise<Remi
     await save(io, next)
     return next
   }
+  // Write the new time before the file is back among pending ones, or a check
+  // running in between would see the old time and fire it again
+  await save(io, { ...r, due })
   return move(io, r, 'pending', { due })
 }

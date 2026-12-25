@@ -14,7 +14,7 @@ Claude creates a reminder for Friday 9am. When it comes due in an open session, 
 
 Tell Claude "that's done" or "push it to tomorrow" and it marks or snoozes it. Say "I meant Thursday" and it reschedules one that hasn't come due yet.
 
-Reminders are Markdown files in `.claude/reminders/` (project) or `~/.claude/reminders/` (global), so you can read, edit or delete them by hand. A reminder that comes due while no session is open fires when the next one starts. If several sessions are open, exactly one fires it.
+Reminders are Markdown files in `.claude/reminders/` (project) or `~/.claude/reminders/` (global), so you can read, edit or delete them by hand. A reminder that comes due while no session is open fires when the next one starts. If several sessions are open, exactly one fires it. One you haven't marked done or snoozed is back above the prompt next time you start Claude Code.
 
 ```markdown
 ---

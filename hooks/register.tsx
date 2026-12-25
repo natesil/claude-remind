@@ -7,6 +7,8 @@ import { formatWhen, parseAt, parseDuration, pickZone, toLocalIso } from './time
 
 const CHECK_EVERY_MS = 10_000
 const SNOOZE_DEFAULT = '1h'
+/** Longest wait given to a one-off timer; the regular check covers the rest */
+const MAX_TIMER_MS = 86_400_000
 
 /** Reminders that came due this session, shown above the prompt. */
 const due = atom({ plugin: 'remind', key: 'due' } as const, [] as Reminder[])
@@ -70,6 +72,12 @@ function resolveDue(when: When, now: number, zone: string): number | null {
   return null
 }
 
+/** Fire on time rather than at the next regular check; also covers a time already past. */
+function arm(c: Ctx, dueMs: number, now: number): void {
+  const wait = Math.max(0, dueMs - now) + 250
+  if (wait <= MAX_TIMER_MS) c.after(wait, () => void check(c).catch(() => {}))
+}
+
 async function add(c: Ctx, args: AddArgs): Promise<Reminder> {
   const message = typeof args.message === 'string' ? args.message.trim() : ''
   if (!message) throw new Error('message is required')
@@ -88,19 +96,28 @@ async function add(c: Ctx, args: AddArgs): Promise<Reminder> {
     body: message,
   }
   await store.save(c, reminder)
-  // Fire on time rather than at the next poll; also covers a time already past
-  c.after(Math.max(0, dueMs - now) + 250, () => void check(c).catch(() => {}))
+  arm(c, dueMs, now)
   return reminder
 }
 
-/** Fire every pending reminder that has come due. */
+/** Fire every pending reminder that has come due, and drop rows closed elsewhere. */
 async function check(c: Ctx): Promise<void> {
+  // Rows whose file is gone were finished in another session or by hand. Take
+  // the rows before the files, so one fired in between isn't mistaken for gone.
+  const shown = await c.getDue()
+  if (shown.length) {
+    const open = new Set((await store.load(c, 'fired')).map(r => r.id))
+    const gone = new Set(shown.filter(r => !open.has(r.id)).map(r => r.id))
+    if (gone.size) await c.setDue(list => list.filter(r => !gone.has(r.id)))
+  }
+
   const now = await c.now()
   const pending = await store.load(c, 'pending')
   for (const r of pending) {
     if (Date.parse(r.due) > now) break // sorted soonest first
     const fired = await store.claim(c, r)
     if (!fired) continue // another session got it
+    told.delete(fired.id) // a snoozed one is news again
     c.alert(fired)
     await c.setDue(list => [...list.filter(x => x.id !== fired.id), fired])
   }
@@ -123,7 +140,7 @@ async function snooze(c: Ctx, id: string, when: When): Promise<Reminder> {
   if (dueMs === null) throw new Error(`can't read snooze time`)
   const next = await store.reschedule(c, r, toLocalIso(dueMs, c.zone))
   await c.setDue(list => list.filter(x => x.id !== r.id))
-  c.after(Math.max(0, dueMs - (await c.now())) + 250, () => void check(c).catch(() => {}))
+  arm(c, dueMs, await c.now())
   return next
 }
 
@@ -144,7 +161,7 @@ async function edit(c: Ctx, id: string, changes: When & { message?: unknown }): 
   }
   const next = await store.reschedule(c, edited, toLocalIso(dueMs, c.zone))
   await c.setDue(list => list.filter(x => x.id !== r.id))
-  c.after(Math.max(0, dueMs - (await c.now())) + 250, () => void check(c).catch(() => {}))
+  arm(c, dueMs, await c.now())
   return `Rescheduled to ${formatWhen(next.due, c.zone)}: ${next.body}`
 }
 
@@ -228,7 +245,7 @@ async function guard(fn: () => Promise<string>) {
   try {
     return text(await fn())
   } catch (err) {
-    return text(`Error: ${err instanceof Error ? err.message : String(err)}`)
+    return failed(err)
   }
 }
 
@@ -306,7 +323,7 @@ export const register: Register = on => {
       write: (path, text) => $.fs.write(path, text),
       list: path => $.fs.list(path),
       rename: (from, to) => $.fs.rename(from, to),
-      cwd: () => $.session.cwd(),
+      projectRoot: () => $.session.root(),
       home: async () => (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE')),
       now: () => $.clock.now(),
       after: (ms, fn) => {
@@ -322,6 +339,14 @@ export const register: Register = on => {
       },
     }
     ctx = c
+
+    // Bring back reminders that fired earlier but were never closed. Quietly:
+    // they show in the row, with no toast and no mention by Claude.
+    if (e.isInteractive) {
+      const open = await store.load(c, 'fired').catch(() => [])
+      open.forEach(r => told.add(r.id))
+      if (open.length) await c.setDue(() => open)
+    }
 
     await check(c).catch(() => {})
     $.clock.every(CHECK_EVERY_MS, () => void check(c).catch(() => {}))
@@ -403,7 +428,7 @@ export const register: Register = on => {
       <Box flexDirection="column">
         {items.map(r => (
           <Box key={r.id} gap="sm">
-            <Text>⏰ {r.body}</Text>
+            <Text>⏰ {r.body.split('\n')[0]}</Text>
             <Text dimColor>{formatWhen(r.due, ctx?.zone ?? 'UTC')}</Text>
             <Button key={`done-${r.id}`} label="Done" onPress={() => void done(need(), r.id).catch(() => {})} />
             <Button key={`snooze-${r.id}`} label="Snooze 1h" onPress={() => void snooze(need(), r.id, {}).catch(() => {})} />

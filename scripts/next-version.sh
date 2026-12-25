@@ -24,6 +24,7 @@ IFS=. read -r major minor patch <<<"$version"
 
 bump=0 # 0 none, 1 patch, 2 minor, 3 major
 while IFS= read -r -d $'\x1e' commit; do
+  commit="${commit#$'\n'}" # git log puts a newline between entries
   subject="${commit%%$'\n'*}"
   if [[ "$subject" =~ ^[a-z]+(\([^\)]*\))?!: ]] || grep -qE '^BREAKING[ -]CHANGE:' <<<"$commit"; then
     bump=3

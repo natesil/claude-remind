@@ -1,7 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { parse, serialize } from '../hooks/reminders'
+import { find, load, parse, serialize } from '../hooks/reminders'
+import type { Io } from '../hooks/reminders'
 import type { Reminder } from '../types'
 
 const sample: Reminder = {
@@ -72,7 +73,7 @@ test('add, fire, tell Claude, done', async ($, on) => {
   const files = world(on)
   const clock = mock.clock(on, { now: START })
   mock.env(on, { HOME: `${base}/home`, TZ: 'America/New_York' })
-  on('session.cwd', () => ({ value: `${base}/project` }))
+  on('session.root', () => ({ value: `${base}/project` }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
   await $.session.start({ cwd: `${base}/project`, surface: 'terminal', isInteractive: true })
@@ -144,9 +145,35 @@ test('add, fire, tell Claude, done', async ($, on) => {
   const firedFile = `${base}/home/.claude/reminders/fired/${globalId}.md`
   await remind(`edit ${globalId} Renew all domains`)
   expect(files.get(firedFile)).toContain('Renew all domains')
-  expect((await remind(`snooze ${globalId} --in 1w`)).text).toContain('Snoozed until')
+  expect((await remind(`snooze ${globalId} --in 10m`)).text).toContain('Snoozed until')
   expect(files.has(firedFile)).toBe(false)
   expect(files.get(globalFile)).toContain('status: pending')
+
+  // When it comes due again, Claude is told again
+  await clock.advance(11 * 60_000)
+  const again = JSON.stringify(await $.prompt.submit({ text: 'hi', origin: COMPOSER, wait: true } as never))
+  expect(again).toContain('Renew all domains')
+
+  // A command without an id never picks one for you
+  expect((await remind('done')).text).toContain('Error')
+  expect(files.has(firedFile)).toBe(true)
+
+  // Far-off reminders are fine
+  expect((await remind('add --in 52w Renew licence')).text).toContain('Reminder set')
+})
+
+test('the file name is the id, whatever the frontmatter says', async () => {
+  const io = {
+    projectRoot: async () => '/p',
+    home: async () => '/h',
+    list: async (path: string) => {
+      if (path !== '/p/.claude/reminders') throw new Error('ENOENT')
+      return [{ name: 'mine.md', kind: 'file' }]
+    },
+    read: async () => serialize({ ...sample, id: '../../elsewhere' }),
+  } as unknown as Io
+  expect((await load(io, 'pending')).map(r => r.id)).toEqual(['mine'])
+  expect(await find(io, '')).toBeUndefined()
 })
 
 for (const surface of ['terminal', 'desktop'] as const) {
@@ -155,7 +182,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const files = world(on)
     const clock = mock.clock(on, { now: START })
     mock.env(on, { HOME: `${base}/home`, TZ: 'UTC' })
-    on('session.cwd', () => ({ value: `${base}/project` }))
+    on('session.root', () => ({ value: `${base}/project` }))
     on('session.start', (_, e) => ({ cwd: e.cwd }))
     await $.session.start({ cwd: `${base}/project`, surface, isInteractive: true })
 
@@ -182,6 +209,38 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.press({ key: `done-${id}` })
     expect(files.has(`${base}/project/.claude/reminders/done/${id}.md`)).toBe(true)
     expect(await ui.find({ key: `done-${id}` })).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test(`unfinished reminders come back, and go when closed elsewhere (${surface})`, async ($, on) => {
+    const base = '/back'
+    const files = world(on)
+    const clock = mock.clock(on, { now: START })
+    mock.env(on, { HOME: `${base}/home`, TZ: 'UTC' })
+    on('session.root', () => ({ value: `${base}/project` }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    const path = `${base}/project/.claude/reminders/fired/r1.md`
+    files.set(path, serialize({ ...sample, status: 'fired' }))
+    await $.session.start({ cwd: `${base}/project`, surface, isInteractive: true })
+
+    const props = {
+      hasSurvey: false,
+      isCollapsed: false,
+      isWorking: false,
+      maxRows: 5,
+      bodyColumns: 100,
+      scroll: { offset: 0, bodyRows: 20 },
+      view: {},
+    }
+    const mount = () => $.ui.mount({ plugin: 'remind', surface, component: 'AbovePrompt', props })
+    let ui = await mount()
+    expect(await ui.find({ key: 'done-r1' })).toBeDefined()
+    await ui.unmount()
+
+    files.delete(path)
+    await clock.advance(11_000)
+    ui = await mount()
+    expect(await ui.find({ key: 'done-r1' })).toBeUndefined()
     await ui.unmount()
   })
 }

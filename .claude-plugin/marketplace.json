@@ -8,7 +8,7 @@
     {
       "name": "remind",
       "source": "./",
-      "description": "Conversational reminders for Claude Code. Due reminders surface in your next prompt."
+      "description": "Conversational reminders for Claude Code. Due reminders surface right in your session."
     }
   ]
 }
