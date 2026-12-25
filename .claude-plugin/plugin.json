@@ -1,6 +1,6 @@
 {
   "name": "remind",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Conversational reminders for Claude Code. Due reminders surface right in your session.",
   "author": {
     "name": "Nathan Silverman"
