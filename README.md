@@ -77,7 +77,7 @@ claude plugin test .       # run tests/*.test.ts
 
 Claude Code writes the API types to `.claude-plugin/types/` the first time it loads the mod, after which `tsc -p .` type-checks it.
 
-Layout: `hooks/register.tsx` wires up the tools, `/remind`, the timer, the prompt context and the UI; `hooks/reminders.ts` reads and writes the files; `hooks/time.ts` parses and formats times. Tests in `tests/` run against an in-memory filesystem and a mocked clock.
+Layout: `hooks/register.tsx` wires everything up to Claude Code (tools, timer, prompt context, UI); `hooks/actions.ts` is what you can do with a reminder; `hooks/command.ts` parses `/remind`; `hooks/prompts.ts` is the text Claude reads; `hooks/reminders.ts` reads and writes the files; `hooks/time.ts` parses and formats times. Tests in `tests/` run against an in-memory filesystem and a mocked clock.
 
 Requires a Claude Code version with mods (hooks modules) enabled.
 
