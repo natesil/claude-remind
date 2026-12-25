@@ -8,7 +8,8 @@
 // Global root:  ~/.claude
 // Project root: <project>/.claude
 //
-// The file name is the id; a different id in the frontmatter is ignored.
+// The file name is the id; the one in the frontmatter is ignored. Only `due` is
+// required, and one without an offset is read in the user's time zone.
 //
 // File format:
 //   ---
@@ -20,9 +21,12 @@
 //   Message body.
 
 import type { Reminder, Scope, Status } from '../types'
+import { parseAt, toLocalIso } from './time'
 
 /** The file and environment access the store needs; the mod builds it from `$`. */
 export type Io = {
+  /** The user's IANA time zone; the sandbox itself runs in UTC */
+  zone: string
   read: (path: string) => Promise<string>
   write: (path: string, text: string) => Promise<void>
   list: (path: string) => Promise<readonly { name: string; kind: string }[]>
@@ -56,7 +60,7 @@ export function newId(now: number): string {
   return `${now.toString(36)}-${rand}`
 }
 
-export function parse(text: string, scope: Scope): Reminder {
+export function parse(text: string, scope: Scope, zone = 'UTC'): Reminder {
   const match = text.replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/)
   if (!match) throw new Error('missing frontmatter')
 
@@ -66,8 +70,11 @@ export function parse(text: string, scope: Scope): Reminder {
     if (i > 0) fields[line.slice(0, i).trim()] = line.slice(i + 1).trim()
   }
 
-  const { id, due, created = '', status = 'pending' } = fields
-  if (!id || !due || Number.isNaN(Date.parse(due))) throw new Error('missing or invalid id/due')
+  const { id = '', due: written = '', created = '', status = 'pending' } = fields
+  // A full date only: "9am" would mean a different day each time it's read
+  const ms = /^\d{4}-/.test(written) ? parseAt(written, 0, zone) : null
+  if (ms === null) throw new Error('missing or invalid due')
+  const due = /T.*(Z|[+-]\d{2}:?\d{2})$/i.test(written) ? written : toLocalIso(ms, zone)
   if (status !== 'pending' && status !== 'fired' && status !== 'done') throw new Error(`bad status: ${status}`)
 
   return { id, due, created, status, scope, body: (match[2] ?? '').trim() }
@@ -84,8 +91,11 @@ export async function save(io: Io, r: Reminder): Promise<void> {
 /** Every reminder with the given status, in both scopes, soonest first. */
 export async function load(io: Io, status: Status): Promise<Reminder[]> {
   const out: Reminder[] = []
+  const seen = new Set<string>()
   for (const scope of SCOPES) {
     const folder = await dir(io, scope, status)
+    if (seen.has(folder)) continue // running in the home folder: both scopes are one
+    seen.add(folder)
     let entries: readonly { name: string; kind: string }[] = []
     try {
       entries = await io.list(folder)
@@ -95,7 +105,7 @@ export async function load(io: Io, status: Status): Promise<Reminder[]> {
     for (const entry of entries) {
       if (entry.kind !== 'file' || !entry.name.endsWith('.md')) continue
       try {
-        const r = parse(await io.read(`${folder}/${entry.name}`), scope)
+        const r = parse(await io.read(`${folder}/${entry.name}`), scope, io.zone)
         // Paths are built from the id, so it must be the real file name
         out.push({ ...r, id: entry.name.slice(0, -'.md'.length), status })
       } catch {

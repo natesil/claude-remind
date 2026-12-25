@@ -98,7 +98,7 @@ export function fromLocal(zone: string, year: number, month: number, day: number
 /**
  * An absolute time:
  *   2026-12-25T09:00:00-05:00   RFC3339 (offset or Z)
- *   2026-12-25 09:00            local time
+ *   2026-12-25 09:00            local time (seconds are allowed and dropped)
  *   2026-12-25                  local, 9:00
  *   09:00 / 9am / 5:30pm        today, or tomorrow if already past
  * Returns epoch milliseconds, or null if it can't be read.
@@ -111,7 +111,7 @@ export function parseAt(s: string, now: number, zone: string): number | null {
     return Number.isNaN(ms) ? null : ms
   }
 
-  const dateTime = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2}))?$/)
+  const dateTime = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::[0-5]\d)?)?$/)
   if (dateTime) {
     const [, ys, mos, ds, hs = '9', mis = '0'] = dateTime
     const [y, mo, d, h, mi] = [ys, mos, ds, hs, mis].map(Number) as [number, number, number, number, number]

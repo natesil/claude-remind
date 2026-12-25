@@ -22,8 +22,6 @@ const told = new Set<string>()
  * `$.noun.method(...)` at each call site, so it can't be passed around).
  */
 type Ctx = store.Io & {
-  /** The user's IANA time zone; the sandbox itself runs in UTC */
-  zone: string
   now: () => Promise<number>
   /** Run fn once after ms; a timer for a reminder due before the next poll */
   after: (ms: number, fn: () => void) => void
@@ -57,8 +55,17 @@ Offering reminders: when the user mentions something they need to do at a later 
 
 type When = { in?: unknown; at?: unknown }
 
+/** Years past this don't fit the four digits a reminder file's date has */
+const LATEST = Date.UTC(9999, 0, 1)
+
 /** The time "in" or "at" asks for, or null if neither was given. */
 function resolveDue(when: When, now: number, zone: string): number | null {
+  const ms = readWhen(when, now, zone)
+  if (ms !== null && ms > LATEST) throw new Error('that time is too far off')
+  return ms
+}
+
+function readWhen(when: When, now: number, zone: string): number | null {
   if (typeof when.in === 'string' && when.in.trim()) {
     const ms = parseDuration(when.in)
     if (ms === null) throw new Error(`can't read duration "${when.in}" (try 30s, 30m, 2h, 3d)`)
@@ -189,7 +196,14 @@ function flags(args: string[]): { opts: Record<string, string | true>; rest: str
     if (arg === '--global' || arg === '--project') {
       opts.scope = arg.slice(2)
     } else if (arg === '--in' || arg === '--at') {
-      opts[arg.slice(2)] = args[++i] ?? ''
+      let value = args[++i] ?? ''
+      // --at 2026-12-25 17:30, without quotes
+      const time = args[i + 1] ?? ''
+      if (arg === '--at' && /^\d{4}-\d{2}-\d{2}$/.test(value) && /^\d{1,2}:\d{2}$/.test(time)) {
+        value += ` ${time}`
+        i++
+      }
+      opts[arg.slice(2)] = value
     } else {
       rest.push(arg)
     }

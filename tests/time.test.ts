@@ -66,3 +66,9 @@ test('zone detection', async () => {
   expect(pickZone({ timezoneFile: 'Asia/Tokyo\n' })).toBe('Asia/Tokyo')
   expect(pickZone({})).toBe('UTC')
 })
+
+test('local times may carry seconds', async () => {
+  const now = Date.parse('2026-12-21T12:00:00Z')
+  expect(parseAt('2026-12-25T09:00:00', now, 'America/New_York')).toBe(Date.parse('2026-12-25T09:00:00-05:00'))
+  expect(parseAt('2026-12-25 09:00:75', now, 'America/New_York')).toBe(null)
+})

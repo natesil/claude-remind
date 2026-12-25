@@ -176,6 +176,54 @@ test('the file name is the id, whatever the frontmatter says', async () => {
   expect(await find(io, '')).toBeUndefined()
 })
 
+test('in the home folder, project and global reminders are the same files, listed once', async () => {
+  const io = {
+    zone: 'UTC',
+    projectRoot: async () => '/h',
+    home: async () => '/h',
+    list: async (path: string) => {
+      if (path !== '/h/.claude/reminders') throw new Error('ENOENT')
+      return [{ name: 'mine.md', kind: 'file' }]
+    },
+    read: async () => serialize(sample),
+  } as unknown as Io
+  expect((await load(io, 'pending')).map(r => r.id)).toEqual(['mine'])
+  expect((await find(io, 'mi'))?.id).toBe('mine')
+})
+
+test('hand-written files: local times and no id', async () => {
+  const io = {
+    zone: 'America/New_York',
+    projectRoot: async () => '/p',
+    home: async () => '/h',
+    list: async (path: string) => {
+      if (path !== '/p/.claude/reminders') throw new Error('ENOENT')
+      return [{ name: 'mine.md', kind: 'file' }]
+    },
+    read: async () => '---\ndue: 2026-12-25 09:00\n---\nCall the bank\n',
+  } as unknown as Io
+  const [r] = await load(io, 'pending')
+  expect(r?.id).toBe('mine')
+  expect(r?.due).toBe('2026-12-25T09:00:00-05:00')
+})
+
+test('command input: unquoted date and time, and times too far off', async ($, on) => {
+  const files = world(on)
+  mock.clock(on, { now: START })
+  mock.env(on, { HOME: '/cmd/home', TZ: 'America/New_York' })
+  on('session.root', () => ({ value: '/cmd/project' }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/cmd/project', surface: 'terminal', isInteractive: true })
+  const remind = (args: string) => $.command.run({ command: 'remind', args, origin: COMPOSER, presentation: PRESENTATION })
+
+  expect((await remind('add --at 2026-12-25 17:30 call the bank')).text).toBe(
+    'Reminder set for Fri Dec 25, 5:30pm: call the bank',
+  )
+  const count = files.size
+  expect((await remind('add --in 500000w someday')).text).toContain('too far')
+  expect(files.size).toBe(count)
+})
+
 for (const surface of ['terminal', 'desktop'] as const) {
   test(`the row above the prompt shows due reminders and Done clears them (${surface})`, async ($, on) => {
     const base = '/ui'

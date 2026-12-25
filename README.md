@@ -26,6 +26,8 @@ status: pending
 Check on the billing ticket.
 ```
 
+Only `due` is required if you write one yourself; without an offset it's read in your local time. The file name is the reminder's id.
+
 Pending reminders sit in `reminders/`, shown ones in `reminders/fired/`, finished ones in `reminders/done/`.
 
 ## Install
@@ -83,7 +85,7 @@ Requires a Claude Code version with mods (hooks modules) enabled.
 
 Pushes to `main` run `.github/workflows/release.yml`: it validates and tests the mod, then picks the next version from [Conventional Commits](https://www.conventionalcommits.org) since the last tag (`feat` → minor, `fix`/`perf` → patch, `!` or `BREAKING CHANGE` → major, anything else → no release), bumps `plugin.json`, tags, and publishes a GitHub release.
 
-Nothing releases until the first breaking change (`feat!:` or a `BREAKING CHANGE:` footer), which releases `1.0.0`. Check what the next version would be with `scripts/next-version.sh`.
+Check what the next version would be with `scripts/next-version.sh`.
 
 ## License
 
