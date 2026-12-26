@@ -15,6 +15,8 @@ export type Ctx = store.Io & {
   /** Run fn once after ms */
   after: (ms: number, fn: () => void) => void
   alert: (r: Reminder) => void
+  /** A reminder left the open list some way other than firing: how, in a few words */
+  closed: (r: Reminder, how: string) => void
   getDue: () => Promise<Reminder[]>
   setDue: (fn: (list: Reminder[]) => Reminder[]) => Promise<void>
 }
@@ -82,8 +84,12 @@ export async function check(c: Ctx): Promise<void> {
   const shown = await c.getDue()
   if (shown.length) {
     const open = new Set((await store.load(c, 'fired')).map(r => r.id))
-    const gone = new Set(shown.filter(r => !open.has(r.id)).map(r => r.id))
-    if (gone.size) await c.setDue(list => list.filter(r => !gone.has(r.id)))
+    const goneRows = shown.filter(r => !open.has(r.id))
+    const gone = new Set(goneRows.map(r => r.id))
+    if (gone.size) {
+      await c.setDue(list => list.filter(r => !gone.has(r.id)))
+      goneRows.forEach(r => c.closed(r, 'closed in another session or by hand'))
+    }
   }
 
   const now = await c.now()
@@ -118,6 +124,7 @@ export async function done(c: Ctx, id: string): Promise<Reminder> {
   const r = await mustFind(c, id)
   const completed = await store.complete(c, r)
   await dropRow(c, r.id)
+  c.closed(completed, 'done')
   return completed
 }
 
@@ -126,7 +133,9 @@ export async function snooze(c: Ctx, id: string, when: When): Promise<Reminder> 
   const r = await mustFind(c, id)
   if (r.status !== 'fired') throw new Error(`${r.id} hasn't come due yet; use edit to change its time`)
   const now = await c.now()
-  return moveTo(c, r, resolveDue(when, now, c.zone) ?? now + SNOOZE_DEFAULT_MS, now)
+  const next = await moveTo(c, r, resolveDue(when, now, c.zone) ?? now + SNOOZE_DEFAULT_MS, now)
+  c.closed(next, `snoozed until ${formatWhen(next.due, c.zone)}`)
+  return next
 }
 
 /** Change the time, the message, or both. Returns what to tell the user. */

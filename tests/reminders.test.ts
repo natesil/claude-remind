@@ -264,3 +264,40 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.unmount()
   })
 }
+
+test('Claude hears once about reminders the user closed, and not about its own', async ($, on) => {
+  const base = '/closed'
+  const { files, clock } = world(on, base)
+  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
+  await $.session.start({ cwd: `${base}/project`, surface: 'terminal', isInteractive: true })
+
+  const tool = async (input: Record<string, unknown>) => JSON.stringify(await $.tool.call(input as never))
+  const prompt = async (text: string) => JSON.stringify(await $.prompt.submit({ text, origin: COMPOSER, wait: true } as never))
+  const idOf = (added: string) => added.match(/Reminder (\S+) set/)?.[1] ?? ''
+
+  const mine = idOf(await tool({ tool: 'mcp__remind__add', message: 'Stretch', in: '30m' }))
+  const claudes = idOf(await tool({ tool: 'mcp__remind__add', message: 'Water plants', in: '30m' }))
+  const elsewhere = idOf(await tool({ tool: 'mcp__remind__add', message: 'Call back', in: '30m' }))
+  await clock.advance(31 * 60_000)
+  expect(await prompt('hi')).toContain('have come due')
+
+  // Nothing changed: nothing attached
+  expect(await prompt('quiet')).not.toContain('<reminders>')
+
+  // The user presses Done; Claude closes another itself; a third goes by hand
+  const ui = await $.ui.mount({ plugin: 'remind', surface: 'terminal', component: 'AbovePrompt', props: ROW_PROPS })
+  await ui.press({ key: `done-${mine}` })
+  await ui.unmount()
+  await tool({ tool: 'mcp__remind__done', id: claudes })
+  files.delete(`${base}/project/.claude/reminders/fired/${elsewhere}.md`)
+  await clock.advance(11_000)
+
+  const next = await prompt('next')
+  expect(next).toContain('closed these reminders themselves')
+  expect(next).toContain(`[${mine}] Stretch (done)`)
+  expect(next).toContain(`[${elsewhere}] Call back (closed in another session or by hand)`)
+  expect(next).not.toContain('Water plants')
+
+  // Told once
+  expect(await prompt('after')).not.toContain('<reminders>')
+})

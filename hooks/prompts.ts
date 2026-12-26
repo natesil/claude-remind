@@ -26,3 +26,18 @@ export function dueNote(reminders: Reminder[], zone: string): string {
     `If the user says one is handled, call the remind done tool; to push it later, the snooze tool.\n</reminders>`
   )
 }
+
+/** First line of a reminder, short enough to cost little in a note. */
+function short(body: string): string {
+  const line = body.split('\n')[0] ?? ''
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line
+}
+
+/** Attached to the user's next prompt when they closed reminders themselves. */
+export function closedNote(closed: { r: Reminder; how: string }[]): string {
+  const lines = closed.map(({ r, how }) => `- [${r.id}] ${short(r.body)} (${how})`).join('\n')
+  return (
+    `<reminders>\nThe user closed these reminders themselves since your last reply. ` +
+    `They are no longer due: don't offer to mark them done or snooze them.\n${lines}\n</reminders>`
+  )
+}
