@@ -2,6 +2,10 @@
 
 Conversational reminders for Claude Code, built as a mod.
 
+```
+/plugin install remind --marketplace natesil/claude-remind
+```
+
 ![Setting, completing, listing and snoozing reminders in Claude Code](docs/demo.gif)
 
 > "Remind me to check on this ticket at the end of the week."
