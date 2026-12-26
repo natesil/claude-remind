@@ -1,9 +1,11 @@
 {
   "name": "remind",
+  "displayName": "Remind",
   "version": "1.0.1",
   "description": "Conversational reminders for Claude Code. Due reminders surface right in your session.",
   "author": {
-    "name": "Nathan Silverman"
+    "name": "Nathan Silverman",
+    "url": "https://github.com/natesil"
   },
   "homepage": "https://github.com/natesil/claude-remind",
   "repository": "https://github.com/natesil/claude-remind",

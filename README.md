@@ -30,6 +30,15 @@ Only `due` is required if you write one yourself; without an offset it's read in
 
 Pending reminders sit in `reminders/`, shown ones in `reminders/fired/`, finished ones in `reminders/done/`.
 
+## What it touches
+
+Everything runs locally inside Claude Code. The mod makes no network requests and sends your reminders nowhere.
+
+- **Files:** reads and writes Markdown files under `.claude/reminders/` in the current project and `~/.claude/reminders/`. Nothing else is written.
+- **System info:** reads the `TZ`, `HOME` and `USERPROFILE` environment variables, and `/etc/localtime` and `/etc/timezone`, only to work out your time zone and home folder.
+- **Claude Code:** registers the `add`, `list`, `edit`, `done` and `snooze` tools and the `/remind` command, and keeps this session's due reminders in Claude Code's session state. When a reminder comes due, it shows a toast, a desktop notification and a row above the prompt, and adds a short note naming the reminder to your next prompt so Claude can mention it. The `add` tool's description asks Claude to offer a reminder when you mention something for later.
+- **Retention:** reminders stay on disk until you delete the files. Done ones move to `reminders/done/`.
+
 ## Install
 
 At the prompt of a Claude Code terminal session:

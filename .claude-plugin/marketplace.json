@@ -2,7 +2,8 @@
   "name": "remind",
   "description": "Conversational reminders for Claude Code.",
   "owner": {
-    "name": "Nathan Silverman"
+    "name": "Nathan Silverman",
+    "url": "https://github.com/natesil"
   },
   "plugins": [
     {
